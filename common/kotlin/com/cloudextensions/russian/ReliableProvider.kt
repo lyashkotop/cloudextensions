@@ -523,7 +523,9 @@ class ReliableProvider(
                 }
             }
         } else emptyMap()
-        if (responses.isEmpty()) batches.firstNotNullOfOrNull { it.error }?.let { throw it }
+        if (responses.isEmpty() || providerId == "BdsmPorn" && responses.none { it.items.isNotEmpty() }) {
+            batches.firstNotNullOfOrNull { it.error }?.let { throw it }
+        }
         return newSearchResponseList(responses.flatMap { it.items }, responses.any { it.hasNext })
     }
 

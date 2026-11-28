@@ -227,6 +227,15 @@ internal fun testSearchPaging() {
             val fullerSecond = fuller.search("123", 2)
             check(fullerFirst.ids().size >= 12 && fullerFirst.hasNext)
             check((fullerFirst.ids() + fullerSecond.ids()).sorted() == (1..24).toList())
+            val partialFailure = ReliableProvider(object : MainAPI() {
+                override var lang = "ru"
+
+                override suspend fun search(query: String, page: Int): SearchResponseList {
+                    if (query == "два слова") throw IOException("HTTP 403: source")
+                    return newSearchResponseList(emptyList(), false)
+                }
+            }, "BdsmPorn")
+            check(runCatching { partialFailure.search("два слова", 1) }.exceptionOrNull()?.message == "HTTP 403: source")
             val strict = ReliableProvider(StrictCatalogue(poster.toURI().toString()))
             val strictFirst = strict.search("123", 1)
             check(strictFirst.ids() == (1..20).filter { it != 8 } && strictFirst.hasNext)

@@ -45,7 +45,8 @@ object SearchListingEvidence {
             term in Translation.bdsmPornSlutForms -> bdsmPornSlut
             else -> null
         }
-        val phrases = (listOf(term) + aliases).map { text -> word.findAll(text).map { it.value }.toList() }
+        val forms = if (term in Translation.bdsmPornPiperForms) Translation.bdsmPornPiperForms else setOf(term)
+        val phrases = (forms + aliases).map { text -> word.findAll(text).map { it.value }.toList() }
             .filter { it.isNotEmpty() }
         return { title ->
             val titleWords = word.findAll(title.lowercase(Locale.ROOT)).map { it.value }.toSet()

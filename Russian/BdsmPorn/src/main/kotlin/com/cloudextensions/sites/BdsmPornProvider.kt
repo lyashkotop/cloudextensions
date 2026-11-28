@@ -9,9 +9,7 @@ import com.cloudextensions.russian.RussianProvider
 import com.cloudextensions.russian.SearchListingEvidence
 import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
-import com.cloudextensions.russian.Translation
 import com.cloudextensions.russian.VideoDetail
-import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponseList
@@ -19,6 +17,7 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.newSearchResponseList
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -39,8 +38,8 @@ class BdsmPornProvider : RussianProvider(
         id = "BdsmPorn",
         title = "1. BDSM-Porn.cc",
         origin = "https://ru.bdsm-porn.cc",
-        cards = ".video:has(> a[href^=/video/])",
-        link = "a[href^=/video/]",
+        cards = ".video:has(> a[href*=/video/])",
+        link = "a[href*=/video/]",
         titleSelector = "h3 .title",
         detailTitleSelector = ".video-header h1",
         titleLanguage = "ru",
@@ -79,50 +78,52 @@ class BdsmPornProvider : RussianProvider(
         if (page < 1 || term.none { it.isLetterOrDigit() }) return@coroutineScope newSearchResponseList(emptyList(), false)
         val matchesTitle = SearchListingEvidence.bdsmPornTitleMatcher(term)
 
-        suspend fun nativeMatches(query: String): SearchResponseList? =
-            RequestLimits.optional(SEARCH_TIMEOUT_MS) { super.search(query, page) }?.let { result ->
-                // A successful search URL can still contain cards from a suggested category.
-                val matches = result.items.filter { matchesTitle(it.name) }
-                newSearchResponseList(matches, matches.isNotEmpty() && result.hasNext)
-            }
+        suspend fun nativeMatches(query: String): Result<SearchResponseList> = try {
+            val result = RequestLimits.required("Поиск", SEARCH_TIMEOUT_MS) { super.search(query, page) }
+            // A successful search URL can still contain cards from a suggested category.
+            val matches = result.items.filter { matchesTitle(it.name) }
+            Result.success(newSearchResponseList(matches, matches.isNotEmpty() && result.hasNext))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
 
-        val russian = term == "русская"
         val native = async {
-            val alternate = if (russian) async { nativeMatches("русские") } else null
+            val alternate = if (term == "русская") async { nativeMatches("русские") } else null
             val original = nativeMatches(query)
-            if (original != null && original.items.size >= SEARCH_BATCH_SIZE) {
+            if (alternate == null || original.getOrNull()?.items.orEmpty().size >= SEARCH_BATCH_SIZE) {
                 alternate?.cancel()
                 original
             } else {
-                val results = listOfNotNull(original, alternate?.await())
-                if (results.size < 2) results.firstOrNull() else newSearchResponseList(
+                val answers = listOf(original, alternate.await())
+                val results = answers.mapNotNull { it.getOrNull() }
+                val failure = answers.firstOrNull { it.isFailure }
+                if (results.none { it.items.isNotEmpty() } && failure != null) failure else Result.success(newSearchResponseList(
                     results.flatMap { it.items }.distinctBy { Metadata.catalogueKey(spec.id, it.url) },
                     results.any { it.hasNext },
-                )
+                ))
             }
         }
         val sections = async {
             // Let the text search reach the browser check before short-lived section requests start.
-            val quick = withTimeoutOrNull(Network.BDSMPORN_SEARCH_HTTP_TIMEOUT_MS) { native.await() }
+            val quick = withTimeoutOrNull(Network.BDSMPORN_SEARCH_HTTP_TIMEOUT_MS) { native.await().getOrNull() }
             if (quick != null && quick.items.size >= SEARCH_BATCH_SIZE) emptyList() else spec.sections.map { section ->
                 async { searchSection(section, page) }
             }.awaitAll().filterNotNull()
         }
-        val original = native.await()
+        val nativeResult = native.await()
+        val original = nativeResult.getOrNull()
         if (original != null && original.items.size >= SEARCH_BATCH_SIZE) {
             sections.cancel()
             return@coroutineScope original
         }
         val catalogues = sections.await()
-        if (catalogues.isEmpty()) return@coroutineScope original
-            ?: throw ErrorLoadingException("BDSM-Porn.cc: поиск и каталог не ответили")
         fun matching(listings: List<HomePageResponse>) = listings.flatMap { listing -> listing.items.flatMap { it.list } }
             .filter { matchesTitle(it.name) }
         var matches = matching(catalogues)
         var hasNext = catalogues.any { it.hasNext }
-        val checkNextCategoryPage = (russian || "унижение" in Translation.searchAliases(term)) && original?.items.isNullOrEmpty() ||
-            original == null && term in setOf("guy", "парень")
-        if (page == 1 && matches.isEmpty() && checkNextCategoryPage) {
+        if (page == 1 && matches.isEmpty() && original?.items.isNullOrEmpty()) {
             val paged = spec.sections.filter { section ->
                 catalogues.any { it.hasNext && it.items.any { row -> row.name == section.name } }
             }
@@ -131,6 +132,7 @@ class BdsmPornProvider : RussianProvider(
             hasNext = second.any { it.hasNext }
         }
         val combined = (original?.items.orEmpty() + matches).distinctBy { Metadata.catalogueKey(spec.id, it.url) }
+        if (combined.isEmpty()) nativeResult.getOrThrow()
         val moreMatches = (combined.isNotEmpty() || page > 1) && hasNext
         newSearchResponseList(combined, original?.hasNext == true || moreMatches)
     }
@@ -171,6 +173,12 @@ class BdsmPornProvider : RussianProvider(
         }
         return document.clone().apply {
             selectFirst(".video-header h1")?.children()?.remove()
+            val publishers = setOf(requested.host, "bdsm-porn.cc", "ru.bdsm-porn.cc")
+            select(".video a[href*=/video/]").forEach { link ->
+                val target = link.absUrl("href").toHttpUrlOrNull()
+                if (target == null || target.host !in publishers ||
+                    !target.encodedPath.startsWith("/video/")) link.removeAttr("href")
+            }
             for (card in select(spec.cards)) {
                 if (Metadata.poster(card, baseUri()) != null) continue
                 val poster = listingPoster(card, baseUri()) ?: continue
