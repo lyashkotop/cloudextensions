@@ -28,7 +28,6 @@ object Translation {
         setOf("лесби", "лесбиянки", "lesbian", "lesbians"),
         setOf("милф", "milf", "milfs"),
         setOf("групповое", "групповой секс", "group sex"),
-        setOf("унижение", "humiliation", "унижения", "унижают", "humiliated"),
     )
     private val genreQualifiers = Regex("""(?iu)^(?:порно|видео|porn|videos?) +| +(?:порно|видео|porn|videos?)$""")
 
@@ -38,20 +37,24 @@ object Translation {
         val canonical = when (term) {
             "home made", "real homemade", "русское домашнее", "russian homemade" -> "homemade"
             "анальное", "анальный", "анал секс" -> "анал"
-            "унижени" -> "унижение"
             else -> term
         }
         return searchGroups.firstOrNull { canonical in it }.orEmpty()
     }
     private val russianSlaveForms = setOf("русская рабыня", "russian slave", "russian slaves", "русские рабыни")
+
     internal val bdsmPornSlutForms = setOf("шлюха", "шлюхи", "slut", "whore")
     internal val bdsmPornPiperForms = setOf("piper", "пайпер", "пайпэр")
+    internal val bdsmPornHumiliationForms = setOf("унижение", "унижени", "унижения", "унижают", "humiliation", "humiliated")
 
     internal fun searchForms(query: String, providerId: String? = null): Set<String> {
         val term = Metadata.clean(query).lowercase(Locale.ROOT)
-        if (term == "русская") return setOf("russian")
-        if (providerId == "BdsmPorn" && term in bdsmPornSlutForms) return bdsmPornSlutForms
-        if (providerId == "BdsmPorn" && term in bdsmPornPiperForms) return bdsmPornPiperForms
+        if (providerId == "BdsmPorn") {
+            if (term == "русская") return setOf("russian")
+            if (term in bdsmPornSlutForms) return bdsmPornSlutForms
+            if (term in bdsmPornPiperForms) return bdsmPornPiperForms
+            if (term in bdsmPornHumiliationForms) return bdsmPornHumiliationForms
+        }
         return russianSlaveForms.takeIf { term in it }.orEmpty()
     }
 

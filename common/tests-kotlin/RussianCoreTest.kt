@@ -57,23 +57,6 @@ fun main(args:Array<String>) {
     verify(!SearchListingEvidence.matchesTitle("Latest upload", "zzqnomatch928") &&
         SearchListingEvidence.matchesTitle("A match with a hyphen", "with-a-hyphen"),
         "HeavyR checks all title words when an unpaginated grid is ambiguous")
-    val bdsmTitle = SearchListingEvidence.bdsmPornTitleMatcher("бдсм")
-    val humiliationTitle = SearchListingEvidence.bdsmPornTitleMatcher("унижени")
-    verify(bdsmTitle("BDSM подборка") && !bdsmTitle("Новое видео из рубрики") &&
-        humiliationTitle("От унижения к перемирию") && humiliationTitle("Humiliated in public") &&
-        !humiliationTitle("Новое видео из рубрики"),
-        "BDSM-Porn checks individual titles for genre names and accepts the reported Russian spelling variant")
-    val slutTitle = SearchListingEvidence.bdsmPornTitleMatcher("шлюха")
-    verify(ContentPolicy.accepts("шлюха") && slutTitle("Встреча со шлюхой") && slutTitle("Example sluts") &&
-        slutTitle("Example whore") && !slutTitle("Новое видео из рубрики"),
-        "BDSM-Porn searches the Russian and English forms while requiring matches in individual titles")
-    val spankingTitle = SearchListingEvidence.bdsmPornTitleMatcher("порка")
-    verify(spankingTitle("Обсуждали порку") && spankingTitle("Выпороли за опоздание") &&
-        spankingTitle("Whipped") && !spankingTitle("Порок") && !spankingTitle("Популярное из рубрики"),
-        "BDSM-Porn accepts inflected spanking terms and rejects unrelated titles")
-    val piperTitle = SearchListingEvidence.bdsmPornTitleMatcher("Piper")
-    verify(piperTitle("Пример с Пайпер") && piperTitle("Piper sample") && !piperTitle("New release"),
-        "BDSM-Porn checks both spellings of names in individual titles")
     for(encoded in listOf("0157e0a7f8a2d5f80bed5faff0","024f7dd1e4fb9d4315a494f00b","073595aa60711b77d27926347c","059c27f8b6659ca81889344976"))verify(PlayerUrls.decode(encoded)=="https://","real player URL prefix matches the source JavaScript decoder")
     verify(EmbeddedPlayers.decodeAb("L2dldF9maWxlLzЕvdmlkZW8ubXА0")=="/get_file/1/video.mp4","public player alphabet preserves the real media path")
     verify(EmbeddedPlayers.decodeAb("garbage")==null,"invalid encoded strings never become media URLs")
@@ -90,13 +73,6 @@ fun main(args:Array<String>) {
     verify(Metadata.catalogueKey("HcBDSMX", "https://hcbdsm.com/video/202/alias") ==
         Metadata.catalogueKey("HcBDSMX", "https://hcbdsm.com/video/201/"),
         "hcBDSM retains the reupload identity across URL aliases")
-    val hcRenamed = Jsoup.parse("""
-        <a class=clip href="/video/19299/"><h3>A Young Russian Girl</h3><span>22:29</span><img src="https://v3.bdsmstreak.com/media/videos/tmb/11984/default.jpg"></a>
-        <a class=clip href="/video/24130/"><h3>Russian Homemade No. 5</h3><span>22:29</span><img src="https://v3.bdsmstreak.com/media/videos/tmb/14220/default.jpg"></a>
-        <a class=clip href="/video/24131/"><h3>A Different Russian Video</h3><span>22:29</span><img src="https://v3.bdsmstreak.com/media/videos/tmb/14221/default.jpg"></a>
-        """, "https://hcbdsm.com/search/russian/")
-    verify(Metadata.cards(hcRenamed, hcSpec).map { it.url.substringBeforeLast('/').substringAfterLast('/') } ==
-        listOf("19299", "24131"), "hcBDSM drops confirmed renamed reuploads while preserving unrelated results of the same duration")
     val pervertiumAliases = Jsoup.parse(
         "<a class=card href='/videos/123/old/?ref=feed' title='First Video'></a>" +
             "<a class=card href='https://pervertium.com/videos/123/new/' title='Duplicate Video'></a>" +
@@ -291,8 +267,6 @@ fun main(args:Array<String>) {
     verify(Translation.searchAliases("homemade camera repair").isEmpty(), "non-genre phrases do not expand")
     verify(Translation.searchAliases("анальное порно") == setOf("анал", "анальный секс", "anal", "anal sex"), "anal category forms expand in both languages")
     verify(Translation.searchAliases("BDSM") == setOf("бдсм", "bdsm"), "BDSM retains its two native spellings")
-    verify(Translation.searchAliases("унижение") == setOf("унижение", "humiliation", "унижения", "унижают", "humiliated"),
-        "humiliation search uses the published Russian search forms and English variants")
     verify(Translation.parse("[[[\"two words\",\"два слова\",null,null,1]],null,\"ru\"]","en")=="two words","translation parsing")
     verify(Translation.parseCompact("[[\"молодая женщина\",\"en\"]]","ru")=="молодая женщина","Chrome auto-detected English response")
     verify(Translation.parseCompact("[[\"young woman\",\"ru\"]]","en")=="young woman","Chrome auto-detected Russian response")

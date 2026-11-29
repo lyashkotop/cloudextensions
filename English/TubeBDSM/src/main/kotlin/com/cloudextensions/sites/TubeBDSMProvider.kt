@@ -17,8 +17,7 @@ import org.jsoup.nodes.Document
 class TubeBDSMProvider: RussianProvider(SiteSpec(
  id="TubeBDSM",title="TubeBDSM",origin="https://www.tubebdsm.com",cards=".card.sub:has(img)",link="a.item-link[href]",titleSelector=".item-title,.title,h2,h3",titleLanguage="ru",searchMode="get",
  searchContainer="#content .content-block:has(> .cards-container)",
- sections=listOf(Section("New videos","/new"),Section("Popular videos","/popular"),Section("Top rated videos","/rating")),
- searchSections=listOf(Section("Унижение", "/ru/category/humiliation")),
+ sections=listOf(Section("New videos","/new"),Section("Popular videos","/popular"),Section("Top rated videos","/rating"))
 )){
  override var lang="en"
  override val requiresListingReview = true
@@ -73,7 +72,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   val result=loadDocument(url, document)
   val target=native(document.baseUri())
   val needsDetails = result.tags.isNullOrEmpty() || result.plot.isNullOrBlank() ||
-   result.duration == null
+   result.duration == null || result.recommendations.isNullOrEmpty()
   val extra=if(target==null || !needsDetails)null else try{withTimeoutOrNull(2300){target.load(document.baseUri())}}
    catch(e:CancellationException){throw e}catch(e:ErrorLoadingException){if(Regex("(?iu)скрыто фильтром|hidden by category filter|приватн|private video").containsMatchIn(e.message.orEmpty()))throw e else null}catch(_:Exception){null}
    catch(_:LinkageError){null}
@@ -84,7 +83,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
    if(result.recommendations.isNullOrEmpty())result.recommendations=extra.recommendations
   }
   if (result.recommendations.isNullOrEmpty()) {
-   result.recommendations = cardRecommendations(950) { relatedBySearch(result, url, document.baseUri()) }
+   result.recommendations = RequestLimits.optional(950) { relatedBySearch(result, url, document.baseUri()) }.orEmpty()
   }
   val fromListing=URI(url).host==URI(mainUrl).host && listingPoster!=null && result.posterUrl==listingPoster
   if(result is MovieLoadResponse)result.posterHeaders=Network.imageHeaders(result.posterUrl,if(fromListing)mainUrl else document.baseUri())

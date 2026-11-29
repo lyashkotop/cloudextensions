@@ -44,7 +44,7 @@ object SearchListingEvidence {
             term in setOf("guy", "парень") -> bdsmPornGuy
             term in setOf("рабыня", "рабыни", "slave", "slaves") -> bdsmPornSlave
             term in setOf("русская", "русские", "russian") -> bdsmPornRussian
-            "унижение" in aliases -> bdsmPornHumiliation
+            term in Translation.bdsmPornHumiliationForms -> bdsmPornHumiliation
             "порка" in aliases || bdsmPornSpanking.matches(term) -> bdsmPornSpanking
             term in Translation.bdsmPornSlutForms -> bdsmPornSlut
             else -> null

@@ -33,6 +33,7 @@ import org.jsoup.nodes.Element
 private const val SEARCH_BATCH_SIZE = 20
 private const val SPARSE_SEARCH_TARGET = 8
 private const val SEARCH_SECTION_LOOKAHEAD = 3
+private const val SECTION_START_DELAY_MS = 2_600L
 private const val SEARCH_TIMEOUT_MS = 14_000L
 
 class BdsmPornProvider : RussianProvider(
@@ -58,8 +59,8 @@ class BdsmPornProvider : RussianProvider(
         ),
     ),
 ) {
+    override val requiresListingReview = true
     override val includeTaxonomyResults = false
-    override val includeGenreTaxonomyResults = false
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder()
@@ -109,8 +110,8 @@ class BdsmPornProvider : RussianProvider(
             }
         }
         val sections = async {
-            // Let the text search reach the browser check before short-lived section requests start.
-            val quick = withTimeoutOrNull(Network.BDSMPORN_SEARCH_HTTP_TIMEOUT_MS) { native.await().getOrNull() }
+            // Give the native search a head start before scanning the catalogue.
+            val quick = withTimeoutOrNull(SECTION_START_DELAY_MS) { native.await().getOrNull() }
             if (quick != null && quick.items.size >= SEARCH_BATCH_SIZE) emptyMap()
             else searchSections(spec.sections.filterNot { it.path == "/videos/trending" }, page)
         }
