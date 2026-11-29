@@ -16,6 +16,7 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private class SearchCatalogue(private val poster: String) : MainAPI() {
@@ -207,7 +208,9 @@ internal fun testSearchPaging() {
             check(plugin.search("amateur", 2).ids() == second.ids())
 
             val previous = source.requests.size
-            check(plugin.search("подруга", 1).ids() == (1..6).toList())
+            val measurements = SearchMeasurements()
+            check(withContext(measurements) { plugin.search("подруга", 1) }.ids() == (1..6).toList())
+            check(measurements.fields()["unique_companion_cards"] == 2)
             check(source.requests.drop(previous).toSet() == setOf("подруга" to 1, "girlfriend" to 1))
             check(plugin.search("girlfriend", 1).ids() == listOf(3, 4, 5, 6, 1, 2))
             check(plugin.search("two words", 1).let { it.items.isEmpty() && !it.hasNext })

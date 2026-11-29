@@ -1,6 +1,7 @@
 package com.cloudextensions.probes
 
 import com.cloudextensions.russian.Metadata
+import com.cloudextensions.russian.SearchMeasurements
 import android.content.Context
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
@@ -22,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.Request
 import org.json.JSONObject
@@ -137,6 +139,15 @@ private fun cover(url: String?, headers: Map<String, String>): Int? {
 
 private fun cardFields(cards: List<SearchResponse>) = mapOf("count" to cards.size, "covers" to cards.count { !it.posterUrl.isNullOrBlank() })
 
+private suspend fun measuredSearch(api: MainAPI, query: String) = SearchMeasurements().let { measurements ->
+    val started = System.nanoTime()
+    try {
+        withContext(measurements) { api.search(query, 1) }
+    } finally {
+        report("search_profile", "recorded", started, fields = measurements.fields())
+    }
+}
+
 private suspend fun repeatSearch(api: MainAPI, query: String) {
     stage("repeat_search", 23_000, { cardFields(it.items) }) {
         api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
@@ -162,7 +173,7 @@ private suspend fun emptySearch(api: MainAPI) {
 
 private suspend fun smokeSearch(api: MainAPI, query: String, source: String) {
     val first = stage("search", 23_000, { cardFields(it.items) + ("hasNext" to it.hasNext) }) {
-        api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
+        measuredSearch(api, query)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
     }
     if (first != null) {
         if (first.hasNext) nextSearchPage(api, query, source, first.items)
@@ -210,7 +221,7 @@ fun main(args: Array<String>) {
             rows.flatMap { it.list }
         }
         val search = stage("search", 23_000, { cardFields(it.items) + ("hasNext" to it.hasNext) }) {
-            api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
+            measuredSearch(api, query)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
         }
         if (args.getOrNull(3) == "quick-speed") {
             val searchCard = search?.items.orEmpty().firstOrNull { !unsuitableSample.containsMatchIn(it.name) }

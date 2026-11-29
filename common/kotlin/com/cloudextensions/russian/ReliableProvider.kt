@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.supervisorScope
@@ -220,10 +219,10 @@ class ReliableProvider(
     }
 
     private fun cachedSearchPoster(item: SearchResponse): SearchResponse {
-        if (source !is NoodlePosterSource || item !is MovieSearchResponse) return item
+        if (item !is MovieSearchResponse) return item
         val headers = item.posterHeaders.orEmpty()
         val image = cachedPoster(PosterKey(videoKey(item.url), item.posterUrl, headers))
-            ?: StoryboardPosters.cached(item.url) ?: return item
+            ?: (source as? NoodlePosterSource)?.let { StoryboardPosters.cached(item.url) } ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
 
@@ -548,7 +547,7 @@ class ReliableProvider(
         suspend fun fetchTerm(term: String): SearchResponseList? {
             if (page > (history.termEnds[term] ?: Int.MAX_VALUE)) return null
             if (page == 1) history.firstPagesByTerm[term]?.let { return it }
-            val response = source.search(term, page) ?: return null
+            val response = measureSearch("catalogue") { source.search(term, page) } ?: return null
             // The fast first page may leave the translations to be merged on scroll. Reuse any
             // upstream first pages already received, and stop each term at its own last page.
             if (page == 1) history.firstPagesByTerm[term] = response
@@ -563,11 +562,8 @@ class ReliableProvider(
         suspend fun branch(term: String): Batch = try {
             val response = fetchTerm(term)
             if (response != null) {
+                coroutineContext[SearchMeasurements]?.matches(response.items.map(::searchKey), term == query)
                 onListing(response, term == query)
-                val first = response.items.asSequence()
-                    .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-                    .take(3).map { normalizeCard(it, title = it.name) }.toList()
-                ImagePrefetch.warm(first, priority = true)
             }
             Batch(response)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -586,7 +582,7 @@ class ReliableProvider(
             if (forms.isEmpty()) {
                 val reviewStart = System.nanoTime() + 10_000_000_000L
                 val original = async { branch(query) }
-                val translated = async { Translation.translated(query)?.let { branch(it) } }
+                val translated = async { measureSearch("translation") { Translation.translated(query) }?.let { branch(it) } }
                 val originalFirst = select {
                     original.onAwait { true }
                     translated.onAwait { false }
@@ -697,7 +693,7 @@ class ReliableProvider(
                 Result.failure(e)
             }
         }
-        val taxonomy = async { taxonomyResults(query, page, history, aliases) }
+        val taxonomy = async { measureSearch("taxonomy") { taxonomyResults(query, page, history, aliases) } }
         val search = matches.await()
         val feeds = taxonomy.await()
         val original = if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
@@ -783,7 +779,6 @@ class ReliableProvider(
             var useFastBudget = quickFirstPage
             val early = ConcurrentHashMap<String, Deferred<Review?>>()
             val searchScope = CoroutineScope(coroutineContext)
-            var firstPhotos: Job? = null
             fun prepareLeadingCards(response: SearchResponseList, isOriginal: Boolean) {
                 val items = response.items
                 if (!mustReview || page != 1 || providerId == null || quickFirstPage && !requiresListingReview && !isOriginal) return
@@ -792,15 +787,12 @@ class ReliableProvider(
                     .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                     .distinctBy(::searchKey).take(SEARCH_REVIEW_LIMIT).toList()
                 synchronized(early) {
-                    if (visible.isNotEmpty() && firstPhotos == null) {
-                        firstPhotos = searchScope.launch {
-                            SearchPosters.precheck(visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) })
-                        }
-                    }
                     for (card in visible) {
                         if (early.size >= SEARCH_REVIEW_LIMIT) break
                         early.computeIfAbsent(videoKey(card.url)) {
-                            searchScope.async(Network.CacheDetail) { review(card, earlyDeadline) }
+                            searchScope.async(Network.CacheDetail) {
+                                measureSearch("early_filter") { review(card, earlyDeadline) }
+                            }
                         }
                     }
                 }
@@ -848,10 +840,14 @@ class ReliableProvider(
                 val fastDeadline = if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
-                var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early, page == 1, mustReview)
+                var checked = measureSearch("filter") {
+                    prepareSearch(batch, fastDeadline, candidates.reviewRank, early, page == 1, mustReview)
+                }
                 if (checked.isEmpty() && fastDeadline < reviewDeadline) {
                     useFastBudget = false
-                    checked = prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, page == 1, mustReview)
+                    checked = measureSearch("filter") {
+                        prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, page == 1, mustReview)
+                    }
                 }
                 if (checked.isEmpty() && !completeBatch) {
                     useFastBudget = false
@@ -898,13 +894,15 @@ class ReliableProvider(
             }
 
             early.values.forEach { it.cancel() }
-            prefetchCards(cards)
             val coverDeadline = if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
-            val prepared = if (page == 1) SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
+            val prepared = if (page == 1) measureSearch("leading_covers") {
+                SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
+            }
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
-            firstPhotos?.cancel()
+            prefetchCards(prepared)
             if (filtered != ContentPolicy.enabled) return@withLock newSearchResponseList(emptyList(), false)
+            coroutineContext[SearchMeasurements]?.displayed(prepared.map(::searchKey))
             val response = newSearchResponseList(prepared, pending != null || canFetch)
             if (page == 1) {
                 val haveCoverUrls = prepared.isNotEmpty() && prepared.take(SEARCH_POSTER_COUNT).all { !it.posterUrl.isNullOrBlank() }
