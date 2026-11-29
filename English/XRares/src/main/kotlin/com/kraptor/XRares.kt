@@ -55,11 +55,24 @@ class XRares : MainAPI() {
         if(selectFirst(".label-private")!=null)return null
         val title     = this.selectFirst("span.video-title")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
-        val posterUrl = com.cloudextensions.russian.Metadata.poster(this,mainUrl) ?: fixUrlNull(this.selectFirst("img")?.attr("src"))
+        val thumbnail = selectFirst("img[id^=rotate_]")?.let { Metadata.poster(it, mainUrl) }
+            ?: Metadata.poster(this, mainUrl)
+        val posterUrl = thumbnail?.let { fullCover(it, videoId(href)) ?: it }
 
         return newMovieSearchResponse(title, href, TvType.NSFW) {
             this.posterUrl = posterUrl
         }
+    }
+
+    private fun fullCover(thumbnail: String, id: String): String? {
+        val image = thumbnail.toHttpUrlOrNull() ?: return null
+        val path = image.pathSegments
+        if (image.host != "cdn.xrares.com" || path.size != 5 ||
+            path.take(3) != listOf("media", "videos", "tmb1") || path[3] != id ||
+            path[4].removeSuffix(".jpg").toIntOrNull() == null || !path[4].endsWith(".jpg")
+        ) return null
+        // The catalog rotates small frames. The detail page declares default.jpg in this folder.
+        return image.newBuilder().setPathSegment(4, "default.jpg").query(null).build().toString()
     }
 
     override suspend fun search(query: String): List<SearchResponse> = search(query,1).items
