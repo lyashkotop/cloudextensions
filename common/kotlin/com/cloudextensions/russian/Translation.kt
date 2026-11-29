@@ -22,6 +22,17 @@ object Translation {
     @Volatile private var shared:SharedPreferences?=null
     fun configure(context:Context){shared=context.applicationContext.getSharedPreferences("cloudextensions-translations",Context.MODE_PRIVATE)}
     private val dictionary=mapOf("girlfriend" to "подруга","girlfriends" to "подруги","bdsm" to "бдсм","training" to "обучение","guy" to "парень","woman" to "женщина","girl" to "девушка","man" to "мужчина","mother" to "мать","mom" to "мама","aunt" to "тётя","lesbian" to "лесбиянка","lesbians" to "лесбиянки","spanking" to "порка","two words" to "два слова", "russian slaves" to "русские рабыни", "russian slave" to "русская рабыня", "slave" to "рабыня")
+    private val offlineSearch = mapOf(
+        "nurse" to "медсестра", "nurses" to "медсестры", "medical nurse" to "медицинская сестра",
+        "doctor" to "врач", "hospital" to "больница", "student" to "студентка",
+        "students" to "студентки", "teacher" to "учительница", "office" to "офис",
+        "neighbor" to "соседка", "maid" to "горничная", "secretary" to "секретарша",
+        "bride" to "невеста", "wife" to "жена", "couple" to "пара",
+        "massage" to "массаж", "costume" to "костюм", "uniform" to "форма",
+        "interview" to "собеседование", "party" to "вечеринка", "hotel" to "отель",
+        "shower" to "душ", "outdoors" to "на улице", "beach" to "пляж",
+    )
+    private val offlineSearchEnglish = offlineSearch.entries.associate { (en, ru) -> ru to en }
     private val searchGroups = listOf(
         setOf("домашка", "домашнее", "любительское", "homemade", "amateur", "amateurs"),
         setOf("бдсм", "bdsm"),
@@ -93,7 +104,10 @@ object Translation {
     }
     suspend fun translated(query:String):String? {
         val phrase = Metadata.clean(query)
-        return text(phrase, target(phrase) ?: return null)
+        val target = target(phrase) ?: return null
+        val normalized = phrase.lowercase(Locale.ROOT).replace('ё', 'е')
+        val known = if (target == "en") offlineSearchEnglish[normalized] else offlineSearch[normalized]
+        return known ?: text(phrase, target)
     }
     suspend fun text(query:String,target:String):String? {
         require(target in listOf("ru","en"))
@@ -106,35 +120,40 @@ object Translation {
         return cache.resolve(key, shared) {
             val encoded=URLEncoder.encode(query,"UTF-8")
             val languagePair = if (target == "en") "ru%7Cen" else "en%7Cru"
-            val endpoints=listOf(
-                "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=$source&tl=$target&q=$encoded",
-                "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
-                "https://translate.google.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
-                "https://api.mymemory.translated.net/get?q=$encoded&langpair=$languagePair",
+            val endpoints = listOf(
+                Endpoint("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=$source&tl=$target&q=$encoded", Format.COMPACT),
+                Endpoint("https://api.mymemory.translated.net/get?q=$encoded&langpair=$languagePair", Format.MY_MEMORY),
+                Endpoint("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded", Format.GOOGLE),
+                Endpoint("https://translate.google.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded", Format.GOOGLE),
             )
             firstTranslation(endpoints, query, target)
         }
     }
-    private suspend fun firstTranslation(endpoints: List<String>, query: String, target: String): String? = coroutineScope {
+    internal enum class Format { COMPACT, GOOGLE, MY_MEMORY }
+    internal data class Endpoint(val url: String, val format: Format)
+
+    internal suspend fun firstTranslation(endpoints: List<Endpoint>, query: String, target: String): String? = coroutineScope {
         val results = Channel<String?>(endpoints.size)
         val workers = endpoints.mapIndexed { index, endpoint ->
             launch {
                 if (index > 0) delay(index * 200L)
                 val translation = RequestLimits.optional(3000) {
-                    val request = Request.Builder().url(endpoint)
+                    val request = Request.Builder().url(endpoint.url)
                         .header("User-Agent", Network.USER_AGENT)
                         .header("Accept", "application/json").build()
                     val raw = Network.read(request, app.baseClient) { response ->
                         if (response.isSuccessful) response.body?.string() else null
                     } ?: return@optional null
-                    when {
-                        index == 0 -> parseCompact(raw, target)
-                        request.url.host == "api.mymemory.translated.net" -> {
+                    when (endpoint.format) {
+                        Format.COMPACT -> parseCompact(raw, target)
+                        Format.MY_MEMORY -> {
                             val payload = JSONObject(raw)
-                            if (payload.optInt("responseStatus") != 200 || payload.optBoolean("quotaFinished")) null
+                            if (payload.optInt("responseStatus") != 200 || payload.optBoolean("quotaFinished") ||
+                                payload.optString("responseDetails").isNotBlank()
+                            ) null
                             else valid(payload.optJSONObject("responseData")?.optString("translatedText").orEmpty(), target)
                         }
-                        else -> parse(raw, target)
+                        Format.GOOGLE -> parse(raw, target)
                     }
                 }
                 results.send(translation?.takeUnless { it.equals(query, ignoreCase = true) })

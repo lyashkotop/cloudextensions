@@ -11,6 +11,7 @@ private fun verify(value:Boolean,message:String){checks++;check(value){message}}
 fun main(args:Array<String>) {
     testSearchPaging()
     testSearchOptimizations()
+    testTranslationFallback()
     testHomepageRows()
     testPlaybackRequests()
     testRecommendations()
