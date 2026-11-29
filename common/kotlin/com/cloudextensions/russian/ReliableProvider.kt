@@ -32,22 +32,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
 private const val SEARCH_REVIEW_LIMIT = 7
 private const val SEARCH_PAGE_MINIMUM = 4
-private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
-private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
+private const val MAX_INITIAL_SEARCH_SOURCE_PAGES = 10
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
+private const val INITIAL_SEARCH_REVIEW_BUDGET_MS = 10_000L
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
-private const val BDSM_SPARSE_SEARCH_BUDGET_MS = 4_400L
 private const val LISTING_TIMEOUT_MS = 22_000L
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2", "Semyana",
     "RoughXXXTube", "XHamster", "NoodleMagazine", "TubeBDSM",
 )
-private const val FIRST_PAGE_TARGET_MS = 3_000L
-private const val FIRST_PAGE_MERGE_MS = 1_700L
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 private const val HOME_LOOKAHEAD_MS = 600L
@@ -337,7 +334,7 @@ class ReliableProvider(
 
     private suspend fun prepareSearch(
         items: List<SearchResponse>, deadline: Long, reviewRank: Map<String, Int>, early: Map<String, Deferred<Review?>>,
-        firstPage: Boolean, mustReview: Boolean,
+        mustReview: Boolean,
     ): List<SearchResponse> = coroutineScope {
         val normalized = items.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }.map { normalizeCard(it) }
         ImagePrefetch.warm(normalized, priority = true)
@@ -346,13 +343,7 @@ class ReliableProvider(
             else {
                 // Share detail checks across languages and return the verified cards in site order.
                 val queue = if (reviewRank.isEmpty()) normalized else normalized.sortedBy { reviewRank[searchKey(it)] ?: Int.MAX_VALUE }
-                val target = when {
-                    !firstPage || providerId == null -> Int.MAX_VALUE
-                    providerId == "BdsmPorn" -> BDSMPORN_FIRST_PAGE_REVIEW_TARGET
-                    providerId == "XHamster" || providerId == "TubeBDSM" -> SEARCH_POSTER_COUNT
-                    else -> 6
-                }
-                val accepted = reviewedCards(queue, deadline, early, returnAfter = target).associateBy(::searchKey)
+                val accepted = reviewedCards(queue, deadline, early).associateBy(::searchKey)
                 normalized.mapNotNull { accepted[searchKey(it)] }
             }
         }
@@ -452,7 +443,7 @@ class ReliableProvider(
     private suspend fun loadHome(page: Int, request: MainPageRequest, reviewDeadline: Long, preview: Boolean = false): HomePageResponse {
         val fastHome = (source as? NoodlePosterSource)?.fastHomeCovers == true
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
-        val lookAhead = if (preview || fastReview || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
+        val lookAhead = if (preview || fastReview || providerId == "Strip2" || providerId == "PornoMoloko") 0L else HOME_LOOKAHEAD_MS
         val result = randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
             if (fastReview) Network.catalogue { source.getMainPage(number, request) }
             else source.getMainPage(number, request)
@@ -498,7 +489,6 @@ class ReliableProvider(
     }
     override suspend fun search(query:String):List<SearchResponse> = search(query,1).items
     override suspend fun quickSearch(query:String):List<SearchResponse> = search(query,1).items
-    private data class FirstSearchBatch(val response: SearchResponseList, val complete: Boolean = true)
     private data class SearchCandidates(
         val cards: List<SearchResponse>,
         val reviewRank: Map<String, Int>,
@@ -700,43 +690,10 @@ class ReliableProvider(
         newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })
     }
 
-    private suspend fun firstSearchBatch(
-        query: String, history: SearchHistory, onListing: (SearchResponseList, Boolean) -> Unit,
-    ): FirstSearchBatch = coroutineScope {
-        val original = CompletableDeferred<SearchResponseList>()
-        val combined = async {
-            combinedSearch(query, 1, history) { response, isOriginal ->
-                onListing(response, isOriginal)
-                if (isOriginal) original.complete(response)
-            }
-        }
-        val mergeBudget = when (providerId) {
-            "RoughXXXTube", "TubeBDSM" -> 800L
-            else -> FIRST_PAGE_MERGE_MS
-        }
-        withTimeoutOrNull(mergeBudget) { combined.await() }?.let { return@coroutineScope FirstSearchBatch(it) }
-
-        val (ready, full) = select<Pair<SearchResponseList?, SearchResponseList?>> {
-            combined.onAwait { null to it }
-            original.onAwait { it to null }
-        }
-        if (full != null) return@coroutineScope FirstSearchBatch(full)
-        val eligible = ready?.items.orEmpty().asSequence()
-            .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-            .distinctBy(::searchKey).take(SEARCH_PAGE_MINIMUM).count()
-        if (eligible < SEARCH_PAGE_MINIMUM) return@coroutineScope FirstSearchBatch(combined.await())
-
-        // Revisit the same source cursor on scroll and merge its translated and taxonomy branches there.
-        combined.cancel()
-        FirstSearchBatch(checkNotNull(ready), complete = false)
-    }
-
     override suspend fun search(query: String, page: Int): SearchResponseList = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
         val started = System.nanoTime()
         val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
-        val firstPageTarget = started + FIRST_PAGE_TARGET_MS * 1_000_000L
-        val allowSparseFollowUp = page == 1 && providerId == "BdsmPorn"
-        val minimum = if (allowSparseFollowUp) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
+        val minimum = if (page == 1) SEARCH_PAGE_SIZE else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources
         val filtered = ContentPolicy.enabled
         val mustReview = filtered || requiresListingReview
@@ -770,17 +727,23 @@ class ReliableProvider(
                 .flatMap { it.value.response.items.asSequence() }
                 .flatMap { listingKeys(it).asSequence() }.toMutableSet()
             val cards = mutableListOf<SearchResponse>()
-            val genre = lang in listOf("ru", "en") && Translation.searchAliases(query).isNotEmpty()
-            val expandSparse = mustReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
-            var limit = if (page == 1 && !expandSparse) 1 else MAX_UPSTREAM_PAGES_PER_EXPANSION
+            var limit = if (page == 1) MAX_INITIAL_SEARCH_SOURCE_PAGES else MAX_UPSTREAM_PAGES_PER_EXPANSION
             var deadline: Long? = null
-            var sparseDeadline: Long? = null
-            var completeBatch = true
-            var useFastBudget = quickFirstPage
             val early = ConcurrentHashMap<String, Deferred<Review?>>()
             val searchScope = CoroutineScope(coroutineContext)
+            var startedOriginalPosters = false
             fun prepareLeadingCards(response: SearchResponseList, isOriginal: Boolean) {
                 val items = response.items
+                if (page == 1 && providerId == "PornoMoloko" && isOriginal && !startedOriginalPosters) {
+                    val leading = items.asSequence()
+                        .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
+                        .distinctBy(::searchKey).take(SEARCH_POSTER_COUNT)
+                        .map { normalizeCard(it, title = it.name) }.toList()
+                    if (leading.isNotEmpty()) {
+                        startedOriginalPosters = true
+                        ImagePrefetch.warm(leading, priority = true)
+                    }
+                }
                 if (!mustReview || page != 1 || providerId == null || quickFirstPage && !requiresListingReview && !isOriginal) return
                 val earlyDeadline = minOf(listingDeadline - 2_000_000_000L, System.nanoTime() + 3_500_000_000L)
                 val visible = items.asSequence()
@@ -800,35 +763,28 @@ class ReliableProvider(
 
 
             while (cards.size < SEARCH_PAGE_SIZE) {
-                val fillingSparsePage = allowSparseFollowUp && cards.size in 1 until minimum
-                val followUp = if (fillingSparsePage) {
-                    sparseDeadline ?: minOf(
-                        listingDeadline - 2_000_000_000L,
-                        System.nanoTime() + BDSM_SPARSE_SEARCH_BUDGET_MS * 1_000_000L,
-                    ).also { sparseDeadline = it }
-                } else null
                 val candidates: SearchCandidates
                 if (pending != null) candidates = pending else {
                     if (!canFetch || limit == 0) break
                     history.reviewRank = emptyMap()
-                    val first = if (useFastBudget && nextSourcePage == 1 && deadline == null) {
-                        firstSearchBatch(query, history, ::prepareLeadingCards)
-                    } else null
-                    val fetchDeadline = followUp ?: deadline
-                    val result = first?.response ?: if (fetchDeadline == null) {
-                        combinedSearch(query, nextSourcePage, history, ::prepareLeadingCards)
+                    val currentPage = nextSourcePage
+                    val fetchDeadline = deadline
+                    val result = if (fetchDeadline == null) {
+                        combinedSearch(query, currentPage, history, ::prepareLeadingCards)
                     } else RequestLimits.optional(remainingMillis(fetchDeadline)) {
-                        combinedSearch(query, nextSourcePage, history, ::prepareLeadingCards)
-                    }
-                    if (result == null) break
-                    completeBatch = first?.complete != false
-                    canFetch = !completeBatch || result.hasNext
-                    if (completeBatch) nextSourcePage++
+                        combinedSearch(query, currentPage, history, ::prepareLeadingCards)
+                    } ?: break
+                    canFetch = result.hasNext
+                    nextSourcePage++
                     limit--
                     candidates = SearchCandidates(distinctListings(result.items), history.reviewRank)
                 }
-                val budget = if (mustReview) REQUIRED_SEARCH_REVIEW_BUDGET_MS else SEARCH_REVIEW_BUDGET_MS
-                val reviewDeadline = followUp?.let { minOf(it, System.nanoTime() + budget * 1_000_000L) } ?: deadline ?: minOf(
+                val budget = when {
+                    page == 1 -> INITIAL_SEARCH_REVIEW_BUDGET_MS
+                    mustReview -> REQUIRED_SEARCH_REVIEW_BUDGET_MS
+                    else -> SEARCH_REVIEW_BUDGET_MS
+                }
+                val reviewDeadline = deadline ?: minOf(
                     listingDeadline - 2_000_000_000L,
                     System.nanoTime() + budget * 1_000_000L,
                 ).also { deadline = it }
@@ -837,23 +793,8 @@ class ReliableProvider(
                 }
                 val count = SEARCH_PAGE_SIZE - cards.size
                 val batch = available.take(count)
-                val fastDeadline = if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
-                    minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
-                } else reviewDeadline
-                var checked = measureSearch("filter") {
-                    prepareSearch(batch, fastDeadline, candidates.reviewRank, early, page == 1, mustReview)
-                }
-                if (checked.isEmpty() && fastDeadline < reviewDeadline) {
-                    useFastBudget = false
-                    checked = measureSearch("filter") {
-                        prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, page == 1, mustReview)
-                    }
-                }
-                if (checked.isEmpty() && !completeBatch) {
-                    useFastBudget = false
-                    deadline = null
-                    limit++
-                    continue
+                val checked = measureSearch("filter") {
+                    prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, mustReview)
                 }
                 // Retry unconfirmed strict candidates once, after cards that have not been checked yet.
                 val checkedKeys = checked.mapTo(hashSetOf(), ::searchKey)
@@ -868,15 +809,12 @@ class ReliableProvider(
                 }
                 cards += checked
                 checked.forEach { seen.addAll(listingKeys(it)) }
-                val canFillSparsePage = allowSparseFollowUp && cards.size in 1 until minimum &&
-                    (pending != null || canFetch) && sparseDeadline?.let { remainingMillis(it) > 0 } != false
-                if (!completeBatch || cards.size >= minimum ||
-                    !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
-                    unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)) break
+                if (cards.size >= minimum || remainingMillis(reviewDeadline) <= 0 ||
+                    page > 1 && unchecked.isEmpty() && retry.isNotEmpty()) break
             }
 
-            if (providerId == "PornoRussia" && page == 1 && completeBatch && pending == null &&
-                canFetch && cards.size in 1..minimum
+            if (providerId == "PornoRussia" && page == 1 && pending == null &&
+                canFetch && cards.size in 1..SEARCH_PAGE_MINIMUM
             ) {
                 // A catalogue cursor can lead past the last match. Check one more batch while
                 // the first result is still being built, and keep any new cards for scrolling.
@@ -894,10 +832,8 @@ class ReliableProvider(
             }
 
             early.values.forEach { it.cancel() }
-            val coverDeadline = if (useFastBudget) minOf(listingDeadline,
-                maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
             val prepared = if (page == 1) measureSearch("leading_covers") {
-                SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
+                SearchPosters.prepare(cards, listingDeadline, ::repairSearchPoster, ::queueHomePoster)
             }
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
             prefetchCards(prepared)
@@ -907,8 +843,8 @@ class ReliableProvider(
             if (page == 1) {
                 val haveCoverUrls = prepared.isNotEmpty() && prepared.take(SEARCH_POSTER_COUNT).all { !it.posterUrl.isNullOrBlank() }
                 val reuseFor = when {
-                    haveCoverUrls && prepared.size >= SEARCH_PAGE_MINIMUM -> 20_000_000_000L
-                    haveCoverUrls && completeBatch -> 5_000_000_000L
+                    haveCoverUrls && prepared.size >= SEARCH_PAGE_SIZE -> 20_000_000_000L
+                    haveCoverUrls && !response.hasNext -> 5_000_000_000L
                     else -> 0L
                 }
                 history.reuseFirstUntil = if (reuseFor > 0L) System.nanoTime() + reuseFor else 0L

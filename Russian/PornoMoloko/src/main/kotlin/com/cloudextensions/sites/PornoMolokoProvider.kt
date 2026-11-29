@@ -16,6 +16,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONTokener
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 class PornoMolokoProvider : RussianProvider(
     SiteSpec(
@@ -51,10 +52,14 @@ class PornoMolokoProvider : RussianProvider(
         val address = request.url.toHttpUrl()
         address.queryParameter(catalogueQuery)?.let { return matchCatalogue(request, address, it) }
 
-        val document = super.page(request)
-        val next = document.selectFirst(".paginator a.page-next[href]") ?: return document
+        val raw = super.page(request)
+        val next = raw.selectFirst(".paginator a.page-next[href]")
+        if (next == null && raw.selectFirst(placeholder) == null) return raw
+        // The site's lazy-loading placeholder is a valid PNG but is not a video cover.
+        val document = raw.clone().apply { removeCoverPlaceholders(this) }
+        if (next == null) return document
         if (address.encodedPath != "/search.php") {
-            return document.clone().apply { select(".paginator a.page-next[href]").attr("rel", "next") }
+            return document.apply { select(".paginator a.page-next[href]").attr("rel", "next") }
         }
 
         val term = address.queryParameter("poisk").orEmpty()
@@ -66,7 +71,7 @@ class PornoMolokoProvider : RussianProvider(
                 address.newBuilder().encodedPath("/All/").query(null).addQueryParameter(catalogueQuery, term).build().toString()
             else -> null
         }
-        return document.clone().apply {
+        return document.apply {
             select(".paginator").remove()
             selectFirst(spec.searchContainer)?.let { results ->
                 continuation?.let { results.appendElement("a").attr("rel", "next").attr("href", it) }
@@ -95,7 +100,7 @@ class PornoMolokoProvider : RussianProvider(
                 val title = card.selectFirst(spec.titleSelector)?.text().orEmpty()
                 val haystack = normalize(title)
                 if (terms.isNotEmpty() && terms.all(haystack::contains) && ContentPolicy.accepts(title)) {
-                    cards.appendChild(card.clone())
+                    cards.appendChild(card.clone().apply { removeCoverPlaceholders(this) })
                     matches++
                 }
             }
@@ -110,6 +115,10 @@ class PornoMolokoProvider : RussianProvider(
     }
 
     private fun normalize(value: String): String = value.lowercase(Locale.ROOT).replace('ё', 'е')
+
+    private fun removeCoverPlaceholders(element: Element) {
+        element.select(placeholder).removeAttr("src")
+    }
 
     override fun readMetadata(document: Document): VideoDetail {
         val detail = super.readMetadata(document)
@@ -156,6 +165,7 @@ class PornoMolokoProvider : RussianProvider(
 
     private companion object {
         const val catalogueQuery = "_ce_search"
+        const val placeholder = "a.th img[src$=/ii/t.png]"
         val cataloguePath = Regex("""/All(?:-[0-9]+\.html|/)""")
         val words = Regex("""[\p{L}\p{N}]+""")
         val playerError = Regex("""(?iu)^Проблемы с видео сервером\s+(https?://[^\s<>]+)""")
