@@ -70,6 +70,10 @@ fun main(args:Array<String>) {
     verify(ContentPolicy.accepts("шлюха") && slutTitle("Встреча со шлюхой") && slutTitle("Example sluts") &&
         slutTitle("Example whore") && !slutTitle("Новое видео из рубрики"),
         "BDSM-Porn searches the Russian and English forms while requiring matches in individual titles")
+    val spankingTitle = SearchListingEvidence.bdsmPornTitleMatcher("порка")
+    verify(spankingTitle("Обсуждали порку") && spankingTitle("Выпороли за опоздание") &&
+        spankingTitle("Whipped") && !spankingTitle("Порок") && !spankingTitle("Популярное из рубрики"),
+        "BDSM-Porn accepts inflected spanking terms and rejects unrelated titles")
     val piperTitle = SearchListingEvidence.bdsmPornTitleMatcher("Piper")
     verify(piperTitle("Пример с Пайпер") && piperTitle("Piper sample") && !piperTitle("New release"),
         "BDSM-Porn checks both spellings of names in individual titles")

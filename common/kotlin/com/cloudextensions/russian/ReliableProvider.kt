@@ -872,7 +872,7 @@ class ReliableProvider(
                     (pending != null || canFetch) && sparseDeadline?.let { remainingMillis(it) > 0 } != false
                 if (!completeBatch || cards.size >= minimum ||
                     !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
-                    unchecked.isEmpty() && retry.isNotEmpty()) break
+                    unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)) break
             }
 
             if (providerId == "PornoRussia" && page == 1 && completeBatch && pending == null &&

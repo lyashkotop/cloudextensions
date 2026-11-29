@@ -1,0 +1,110 @@
+import com.cloudextensions.russian.ContentPolicy
+import com.cloudextensions.russian.ReliableProvider
+import com.cloudextensions.sites.BdsmPornProvider
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.jsoup.Jsoup
+
+fun main(args: Array<String>) {
+    val titles = mapOf(
+        1 to "Порка, первый пример", 2 to "Порка, второй пример",
+        3 to "Обсуждают порку", 4 to "Выпороли за опоздание",
+        5 to "История о порке", 6 to "Рассказ о порке",
+        7 to "Пример о порке", 8 to "Беседа перед поркой",
+        9 to "Ещё одна порка", 88 to "Ролик про порок",
+        89 to "Порка, посторонняя рекомендация", 90 to "Порка в трендах",
+        91 to "Порка, проверка скрытого тега", 92 to "Порка, временно недоступная карточка",
+    )
+    val workers = Executors.newFixedThreadPool(12)
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.executor = workers
+    val requested = ConcurrentHashMap.newKeySet<Pair<String, Int>>()
+    val mode = args.first()
+    fun cards(vararg ids: Int) = ids.joinToString("") { id ->
+        """<div class="video"><a href="/video/$id"><h3><span class="title">${titles.getValue(id)}</span></h3></a></div>"""
+    }
+    fun pager(path: String, next: Int) = """<a class="pagenav" href="$path?page=$next">$next</a>"""
+    fun search(results: String, controls: String = "") =
+        """<div class="search-result-native">$results</div>$controls<section class="related">${cards(89)}</section>"""
+    server.createContext("/") { call ->
+        val params = call.requestURI.query.orEmpty().split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        val page = params["page"]?.toIntOrNull() ?: 1
+        val query = params["q"].orEmpty()
+        val path = call.requestURI.path
+        if (path == "/search") requested.add(query to page)
+        val body = when {
+            path.startsWith("/video/") -> {
+                val id = path.substringAfterLast('/').toInt()
+                val tags = if (id == 91) """<div class="description"><div class="tags"><a href="/tag/hentai">hentai</a></div></div>""" else ""
+                """<div class="video-header"><h1>${titles.getValue(id)}</h1></div>$tags"""
+            }
+            path == "/search" && mode == "archive" && query == "парень" -> {
+                val snapshot = Jsoup.parse(java.io.File(args[1]).readText())
+                snapshot.select("script,iframe").remove()
+                snapshot.select(".search-page .no-results").remove()
+                snapshot.outerHtml()
+            }
+            path == "/search" && query != "порка" -> search("") +
+                """<div class="search-page"><div class="no-results">Nothing found</div></div>"""
+            path == "/search" && mode == "native" -> when (page) {
+                1 -> search(cards(1, 2, 92), pager("/videos", 2) + pager("/search", 2))
+                2 -> search(cards(88, 2), pager("/search", 3))
+                3 -> search(cards(2, 3, 4, 5, 6, 7, 8, 91), pager("/search", 4))
+                4 -> search(cards(9))
+                else -> search("")
+            }
+            path == "/search" -> search(cards(1, 2))
+            path == "/videos/trending" && mode == "catalogue" -> cards(90)
+            path == "/spanking" && mode == "catalogue" -> when (page) {
+                1 -> cards(88) + pager(path, 2)
+                2 -> cards(2, 3) + pager(path, 3)
+                3 -> cards(4, 5, 6, 7, 8, 91)
+                else -> ""
+            }
+            else -> "<h1>Раздел</h1>"
+        }.encodeToByteArray()
+        call.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
+        call.sendResponseHeaders(if (path == "/video/92") 503 else 200, body.size.toLong())
+        call.responseBody.use { it.write(body) }
+    }
+    var status = 0
+    try {
+        server.start()
+        ContentPolicy.enabled = mode != "archive"
+        runBlocking {
+            withTimeout(14_000) {
+                val raw = BdsmPornProvider().apply { mainUrl = "http://127.0.0.1:${server.address.port}" }
+                if (mode == "archive") {
+                    val saved = raw.search("парень", 1)
+                    println("saved results=${saved.items.size}")
+                    check(saved.items.size > 2)
+                    return@withTimeout
+                }
+                val api = ReliableProvider(raw)
+                val first = api.search("порка", 1)
+                val ids = first.items.map { it.url.substringAfterLast('/').toInt() }
+                println("$mode first=$ids hasNext=${first.hasNext}")
+                check(ids == (1..8).toList()) { "Expected eight unique ordered matches, got $ids" }
+                if (mode == "native") {
+                    check(first.hasNext && ("порка" to 3) in requested && ("порка" to 4) !in requested)
+                    val following = api.search("порка", 2)
+                    check(following.items.map { it.url.substringAfterLast('/') } == listOf("9") && !following.hasNext)
+                } else check(!first.hasNext)
+                val empty = api.search("qxzv947pkn", 1)
+                println("$mode empty=${empty.items.size} hasNext=${empty.hasNext}")
+                check(empty.items.isEmpty() && !empty.hasNext)
+            }
+        }
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        status = 1
+    } finally {
+        server.stop(0)
+        workers.shutdownNow()
+    }
+    kotlin.system.exitProcess(status)
+}

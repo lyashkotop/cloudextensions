@@ -31,6 +31,8 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 private const val SEARCH_BATCH_SIZE = 20
+private const val SPARSE_SEARCH_TARGET = 8
+private const val SEARCH_SECTION_LOOKAHEAD = 3
 private const val SEARCH_TIMEOUT_MS = 14_000L
 
 class BdsmPornProvider : RussianProvider(
@@ -83,7 +85,7 @@ class BdsmPornProvider : RussianProvider(
             val result = RequestLimits.required("Поиск", SEARCH_TIMEOUT_MS) { super.search(query, page) }
             // A successful search URL can still contain cards from a suggested category.
             val matches = result.items.filter { matchesTitle(it.name) }
-            Result.success(newSearchResponseList(matches, matches.isNotEmpty() && result.hasNext))
+            Result.success(newSearchResponseList(matches, result.hasNext))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -109,9 +111,8 @@ class BdsmPornProvider : RussianProvider(
         val sections = async {
             // Let the text search reach the browser check before short-lived section requests start.
             val quick = withTimeoutOrNull(Network.BDSMPORN_SEARCH_HTTP_TIMEOUT_MS) { native.await().getOrNull() }
-            if (quick != null && quick.items.size >= SEARCH_BATCH_SIZE) emptyList() else spec.sections.map { section ->
-                async { searchSection(section, page) }
-            }.awaitAll().filterNotNull()
+            if (quick != null && quick.items.size >= SEARCH_BATCH_SIZE) emptyMap()
+            else searchSections(spec.sections.filterNot { it.path == "/videos/trending" }, page)
         }
         val nativeResult = native.await()
         val original = nativeResult.getOrNull()
@@ -119,24 +120,34 @@ class BdsmPornProvider : RussianProvider(
             sections.cancel()
             return@coroutineScope original
         }
-        val catalogues = sections.await()
-        fun matching(listings: List<HomePageResponse>) = listings.flatMap { listing -> listing.items.flatMap { it.list } }
-            .filter { matchesTitle(it.name) }
-        var matches = matching(catalogues)
-        var hasNext = catalogues.any { it.hasNext }
-        if (page == 1 && matches.isEmpty() && original?.items.isNullOrEmpty()) {
-            val paged = spec.sections.filter { section ->
-                catalogues.any { it.hasNext && it.items.any { row -> row.name == section.name } }
+        val combined = original?.items.orEmpty().associateByTo(linkedMapOf()) { Metadata.catalogueKey(spec.id, it.url) }
+        fun addMatches(catalogues: Collection<HomePageResponse>) {
+            for (listing in catalogues) for (row in listing.items) for (card in row.list) {
+                if (matchesTitle(card.name)) combined.getOrPut(Metadata.catalogueKey(spec.id, card.url)) { card }
             }
-            val second = paged.map { section -> async { searchSection(section, 2) } }.awaitAll().filterNotNull()
-            matches = matching(second)
-            hasNext = second.any { it.hasNext }
         }
-        val combined = (original?.items.orEmpty() + matches).distinctBy { Metadata.catalogueKey(spec.id, it.url) }
-        if (combined.isEmpty()) nativeResult.getOrThrow()
-        val moreMatches = (combined.isNotEmpty() || page > 1) && hasNext
-        newSearchResponseList(combined, original?.hasNext == true || moreMatches)
+        var catalogues = sections.await()
+        addMatches(catalogues.values)
+        var missingSectionPage = false
+        if (page == 1) for (number in 2..SEARCH_SECTION_LOOKAHEAD) {
+            if (combined.size >= SPARSE_SEARCH_TARGET) break
+            val paged = catalogues.filterValues { it.hasNext }.keys.toList()
+            if (paged.isEmpty()) break
+            catalogues = searchSections(paged, number)
+            missingSectionPage = missingSectionPage || catalogues.size != paged.size
+            addMatches(catalogues.values)
+        }
+        val hasKnownSectionCursor = (combined.isNotEmpty() || page > 1) &&
+            (missingSectionPage || catalogues.values.any { it.hasNext })
+        if (combined.isEmpty() && original?.hasNext != true) nativeResult.getOrThrow()
+        newSearchResponseList(combined.values.toList(), original?.hasNext == true || hasKnownSectionCursor)
     }
+
+    private suspend fun searchSections(sections: List<Section>, page: Int): Map<Section, HomePageResponse> =
+        coroutineScope {
+            sections.map { section -> async { searchSection(section, page)?.let { section to it } } }
+                .awaitAll().filterNotNull().toMap()
+        }
 
     private suspend fun searchSection(section: Section, page: Int): HomePageResponse? {
         fun cached(number: Int) = savedSections[section.path to number]
@@ -208,11 +219,14 @@ class BdsmPornProvider : RussianProvider(
             actual.queryParameter("q").equals(requested.queryParameter("q"), ignoreCase = true)
     }
 
+    override fun nextSearchPage(document: Document, results: Element, route: PageRequest): PageRequest? =
+        nextPage(document)?.second?.let { route.copy(url = it.toString()) }
+
     private fun nextPage(document: Document): Pair<Element, HttpUrl>? {
         val address = document.baseUri().toHttpUrl()
         val current = address.queryParameter("page")?.toIntOrNull() ?: 1
         val query = address.queryParameter("q")
-        return document.select("a.pagenav[href]").firstNotNullOfOrNull { anchor ->
+        return document.select("a.pagenav[href], a[rel=next][href], link[rel=next][href]").firstNotNullOfOrNull { anchor ->
             val next = anchor.absUrl("href").toHttpUrlOrNull() ?: return@firstNotNullOfOrNull null
             if (next.host != address.host || next.encodedPath.trimEnd('/') != address.encodedPath.trimEnd('/') ||
                 next.queryParameter("page")?.toIntOrNull() != current + 1

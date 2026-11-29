@@ -33,6 +33,9 @@ object SearchListingEvidence {
     private val bdsmPornRussian = Regex("""русск(?:ая|ую|ой|ие|их|ий|ое|ого|им|ими|ом)|russian""")
     private val bdsmPornHumiliation = Regex("""униж\p{L}+|униз\p{L}+|humiliat\p{L}+""")
     private val bdsmPornSlut = Regex("""шлюх(?:а|и|у|е|ой|ою|ам|ами|ах)?|sluts?|whores?""")
+    private val bdsmPornSpanking = Regex(
+        """порк(?:а|и|е|у|ой|ою|ам|ами|ах)|(?:вы)?пор(?:оть|ол[аио]?|от[аоы]?)|порют|spank(?:s|ed|ing)?|whip(?:s|ped|ping)?""",
+    )
 
     fun bdsmPornTitleMatcher(query: String): (String) -> Boolean {
         val term = Metadata.clean(query).lowercase(Locale.ROOT)
@@ -42,6 +45,7 @@ object SearchListingEvidence {
             term in setOf("рабыня", "рабыни", "slave", "slaves") -> bdsmPornSlave
             term in setOf("русская", "русские", "russian") -> bdsmPornRussian
             "унижение" in aliases -> bdsmPornHumiliation
+            "порка" in aliases || bdsmPornSpanking.matches(term) -> bdsmPornSpanking
             term in Translation.bdsmPornSlutForms -> bdsmPornSlut
             else -> null
         }

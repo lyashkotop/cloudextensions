@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 /** Native Kotlin implementation shared by source profiles across all language groups. No legacy provider delegation. */
 open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMetadataSource {
@@ -147,6 +148,9 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
 
     protected open fun isSearchResult(document: Document, route: PageRequest): Boolean = true
 
+    protected open fun nextSearchPage(document: Document, results: Element, route: PageRequest): PageRequest? =
+        Pagination.next(results, route)
+
     private suspend fun fetchSearchPage(route: PageRequest, taxonomy: Boolean = false): SearchPage {
         val document = page(route.copy(allowNotFound = true))
         if (Metadata.emptySearch(document, route) || (!taxonomy && !isSearchResult(document, route)) ||
@@ -158,7 +162,8 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
             document
         }
         val cards = if (taxonomy) Metadata.cards(results, spec) else Metadata.searchCards(results, spec, empty = false)
-        val next = Pagination.next(results, route)?.takeUnless { it == route }
+        val next = (if (taxonomy) Pagination.next(results, route) else nextSearchPage(document, results, route))
+            ?.takeUnless { it == route }
         return SearchPage(cards, next)
     }
 
