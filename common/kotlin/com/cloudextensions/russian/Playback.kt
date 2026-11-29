@@ -174,14 +174,20 @@ object Playback {
         var unreachable=false
         var playerUrl=page.baseUri()
         val probeLimit = Semaphore(4)
+        val missing = mutableMapOf<Triple<String, String, Map<String, String>>, MediaRequests.Result>()
         suspend fun verifySources(
             sources: List<Source>, referer: String, headers: Map<String, String>, confirmed: Boolean = requireConfirmed,
         ): List<Int?> = coroutineScope {
             val probes = sources.asSequence().filter { playable(it.url) }.distinctBy { it.url }.map { source ->
-                async { source to probeLimit.withPermit { MediaRequests.probe(source.url, referer, headers) } }
+                val key = Triple(source.url, referer, headers)
+                val known = missing[key]
+                async { source to (known ?: probeLimit.withPermit { MediaRequests.probe(source.url, referer, headers) }) }
             }.toList().awaitAll()
             probes.map { (source, probe) ->
                 val status = probe?.status
+                // Declared files can be rediscovered in the same player HTML.
+                // Keep confirmed misses for this resolution only. Temporary failures can still recover.
+                if (probe != null && (status == 404 || status == 410)) missing[Triple(source.url, referer, headers)] = probe
                 val target = probe?.url?.takeIf { useResolvedUrl && playable(it) } ?: source.url
                 when {
                     status == null && confirmed -> unreachable = true

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+from statistics import median
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
@@ -20,7 +21,8 @@ FOCUSED = {
 }
 QUERIES = {'en': 'woman', 'ru': 'женщина', 'ja': 'カップル'}
 STAGES = {
-    'home': 'Home', 'search': 'Search', 'next_page': 'Page 2', 'listing_cover': 'Listing image',
+    'home': 'Home', 'search': 'Search', 'next_page': 'Page 2', 'repeat_search': 'Repeat',
+    'empty_search': 'Empty search', 'listing_cover': 'Listing image',
     'detail': 'Details', 'tags': 'Tags', 'recommendations': 'Related', 'detail_cover': 'Detail image', 'video': 'Stream',
 }
 
@@ -34,16 +36,45 @@ def proxy_options():
     return options
 
 
+def flow_status(report):
+    """A completed JVM process is not evidence that its provider passed."""
+    if report['status'] != 'complete':
+        return 'incomplete'
+    checks = report['checks']
+    for stage in ('registration', 'home', 'search', 'next_page', 'repeat_search', 'empty_search'):
+        result = checks.get(stage)
+        if not result:
+            return 'incomplete'
+        allowed = {'ok'}
+        if stage == 'home' or stage == 'next_page' and checks['search'].get('hasNext') is False:
+            allowed.add('not_applicable')
+        if result['status'] not in allowed:
+            return 'issues'
+
+    plan = checks.get('sample_plan', {})
+    if plan.get('status') != 'ok' or not report['samples'] or len(report['samples']) != plan.get('count'):
+        return 'incomplete'
+    for sample in report['samples']:
+        for stage in ('listing_cover', 'detail', 'detail_cover', 'video'):
+            result = sample['checks'].get(stage)
+            if result is None:
+                return 'incomplete'
+            if result['status'] != 'ok':
+                return 'issues'
+    return 'ok'
+
+
 def probe(module, libraries, classes, sample_count, query=None, search_only=False, quick_speed=False):
+    query = query or QUERIES[module['language']]
     mode = ['quick-speed'] if quick_speed else ['search-only'] if search_only else []
     command = [
         'java', *proxy_options(), '-cp', os.pathsep.join(map(str, [*libraries, classes])),
-        'com.cloudextensions.probes.SiteHealthProbeKt', module['entryClass'], query or QUERIES[module['language']], str(sample_count),
+        'com.cloudextensions.probes.SiteHealthProbeKt', module['entryClass'], query, str(sample_count),
         *mode,
     ]
     status = 'probe_error'
     try:
-        timeout = 85 if quick_speed else 155 + 85 * ((sample_count - 1) // 2)
+        timeout = 85 if quick_speed else 120 if search_only else 220 + 85 * ((sample_count - 1) // 2)
         process = subprocess.run(command, capture_output=True, timeout=timeout)
         log = process.stdout
         if process.returncode == 0:
@@ -58,7 +89,7 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
     for row in rows:
         if 'sample' in row:
             samples.setdefault(row['sample'], {})[row['stage']] = row
-    report = {'provider': module['id'], 'status': status, 'checks': checks,
+    report = {'provider': module['id'], 'query': query, 'status': status, 'checks': checks,
               'samples': [{'number': number, 'checks': samples[number]} for number in sorted(samples)]}
     completed = [sample['video']['status'] for sample in samples.values() if 'video' in sample]
     if quick_speed:
@@ -74,7 +105,8 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
               f"next={checks.get('next_page', {}).get('status', '-')}",
               f"empty={checks.get('empty_search', {}).get('status', '-')}", flush=True)
         return report
-    print(module['id'], ' '.join(f'{name}={row["status"]}' for name, row in checks.items()) or status,
+    report['flowStatus'] = flow_status(report)
+    print(module['id'], f"flow={report['flowStatus']}", ' '.join(f'{name}={row["status"]}' for name, row in checks.items()) or status,
           'video samples:', ','.join(completed) or 'none', flush=True)
     return report
 
@@ -109,8 +141,8 @@ def summary(report):
         '## CloudStream source check', '',
         'JVM SDK probes check HTTP responses and file signatures. A sample requiring Android WebView is marked accordingly.',
         f"Up to {report.get('sampleLimit', 2)} distinct cards per source. Filtered cards are skipped for playback.", '',
-        '| Source | ' + ' | '.join(STAGES.values()) + ' |',
-        '| ' + ' | '.join(['---'] * (len(STAGES) + 1)) + ' |',
+        '| Source | Main flow | ' + ' | '.join(STAGES.values()) + ' |',
+        '| ' + ' | '.join(['---'] * (len(STAGES) + 2)) + ' |',
     ]
     for site in report['providers']:
         checks = []
@@ -119,7 +151,15 @@ def summary(report):
                 sample['checks'].get(stage) for sample in site['samples']
             ]
             checks.append(' / '.join(format_status(row) for row in rows) or '—')
-        lines.append('| ' + ' | '.join([site['provider'], *checks]) + ' |')
+        lines.append('| ' + ' | '.join([site['provider'], site.get('flowStatus', '—'), *checks]) + ' |')
+    lines.extend(['', '| Successful stage | Samples | Median |', '| --- | ---: | ---: |'])
+    for stage in ('home', 'search', 'next_page', 'repeat_search', 'empty_search',
+                  'listing_cover', 'detail', 'detail_cover', 'video'):
+        elapsed = [row['ms'] for site in report['providers']
+                   for source in [site, *site['samples']]
+                   if (row := source['checks'].get(stage)) and row['status'] == 'ok']
+        if elapsed:
+            lines.append(f'| {STAGES[stage]} | {len(elapsed)} | {median(elapsed) / 1000:.2f} s |')
     return '\n'.join(lines) + '\n'
 
 

@@ -11,6 +11,7 @@ private fun verify(value:Boolean,message:String){checks++;check(value){message}}
 fun main(args:Array<String>) {
     testSearchPaging()
     testHomepageRows()
+    testPlaybackRequests()
     testRecommendations()
     verify(!ContentPolicy.accepts("Example SCAT video") &&
         !ContentPolicy.accepts("Example video", listOf("scat")) &&
