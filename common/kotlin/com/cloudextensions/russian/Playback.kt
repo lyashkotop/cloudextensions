@@ -311,6 +311,6 @@ object Playback {
         return ErrorLoadingException("$detail (HTTP $status)")
     }
 
-    internal fun missingMedia(error: ErrorLoadingException): Boolean =
+    fun missingMedia(error: ErrorLoadingException): Boolean =
         error.message in setOf(mediaError(404).message, mediaError(410).message)
 }

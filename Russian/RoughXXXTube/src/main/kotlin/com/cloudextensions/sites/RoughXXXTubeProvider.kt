@@ -116,7 +116,21 @@ class RoughXXXTubeProvider : RussianProvider(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val document = page(PageRequest(data))
-        return Playback.linksFromPage(name, mainUrl, document.baseUri(), document, emptyList(), subtitleCallback, callback)
+        suspend fun play(page: Document) =
+            Playback.linksFromPage(name, mainUrl, page.baseUri(), page, emptyList(), subtitleCallback, callback)
+
+        try {
+            return play(document)
+        } catch (error: ErrorLoadingException) {
+            if (!Playback.missingMedia(error)) throw error
+            val refreshed = RequestLimits.optional(2_500) {
+                page(PageRequest(document.baseUri(), headers = mapOf("Cache-Control" to "no-cache")))
+            } ?: throw error
+            val previous = Playback.sources(document).mapTo(hashSetOf()) { it.url }
+            if (Playback.sources(refreshed).none { it.url !in previous }) throw error
+            if (!play(refreshed)) throw error
+            return true
+        }
     }
 
 }

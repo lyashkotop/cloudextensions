@@ -41,6 +41,7 @@ class BdsmPornProvider : RussianProvider(
         cards = ".video:has(> a[href*=/video/])",
         link = "a[href*=/video/]",
         titleSelector = "h3 .title",
+        searchContainer = ".search-result-native",
         detailTitleSelector = ".video-header h1",
         titleLanguage = "ru",
         tagSelector = ".description .tags a[href], .description .tags-alt a[href]",
@@ -167,11 +168,21 @@ class BdsmPornProvider : RussianProvider(
         val localized = request.copy(headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE))
         val document = super.page(localized)
         val requested = request.url.toHttpUrl()
-        if (requested.encodedPath.trimEnd('/') == "/search" && !isSearchResult(requested, document)) {
+        val isSearch = requested.encodedPath.trimEnd('/') == "/search"
+        if (isSearch && !isSearchResult(requested, document)) {
             // A suggested tag can be a redirect. Its feed is handled separately from title matches.
             return Document(request.url).apply { attr("data-response-code", "404") }
         }
         return document.clone().apply {
+            if (isSearch) {
+                // The search shell includes a hidden empty-state message before JS finishes.
+                select(".search-page .no-results").filter { marker ->
+                    marker.hasAttr("hidden") || marker.attr("style").split(';').any { declaration ->
+                        declaration.substringBefore(':').trim().equals("display", ignoreCase = true) &&
+                            declaration.substringAfter(':').trim().equals("none", ignoreCase = true)
+                    }
+                }.forEach { it.remove() }
+            }
             selectFirst(".video-header h1")?.children()?.remove()
             val publishers = setOf(requested.host, "bdsm-porn.cc", "ru.bdsm-porn.cc")
             select(".video a[href*=/video/]").forEach { link ->

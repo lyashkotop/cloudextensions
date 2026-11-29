@@ -30,12 +30,16 @@ private class SearchCatalogue(private val poster: String) : MainAPI() {
             query == "amateur" && page == 2 -> 47..53
             query == "подруга" -> 1..4
             query == "girlfriend" -> 3..6
+            query == "woman" && page == 1 -> 1..6
+            query == "woman" && page == 2 -> 7..11
+            query == "женщина" && page == 1 -> 20..20
+            query == "123" && page == 1 -> 1..4
             else -> IntRange.EMPTY
         }
         val cards = ids.map { id ->
             newMovieSearchResponse("Video $id", "$mainUrl/$id", TvType.NSFW) { posterUrl = poster }
         }
-        return newSearchResponseList(cards, query == "amateur" && page == 1)
+        return newSearchResponseList(cards, query in setOf("amateur", "woman", "123") && page == 1)
     }
 
     override suspend fun load(url: String) = newMovieLoadResponse("Video ${url.substringAfterLast('/')}", url, TvType.NSFW, url)
@@ -87,11 +91,16 @@ private class OverlappingCatalogue(private val poster: String) : MainAPI(), Sear
 private class SlowTranslationCatalogue(private val poster: String) : MainAPI() {
     override var lang = "ru"
     override var mainUrl = "https://slow-companion.example"
+    var originalRequests = 0
+        private set
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val ids = when {
             page != 1 -> IntRange.EMPTY
-            query == "подруга" -> 1..5
+            query == "подруга" -> {
+                originalRequests++
+                1..5
+            }
             query == "girlfriend" -> {
                 delay(2_100)
                 4..9
@@ -203,11 +212,28 @@ internal fun testSearchPaging() {
             check(plugin.search("girlfriend", 1).ids() == listOf(3, 4, 5, 6, 1, 2))
             check(plugin.search("two words", 1).let { it.items.isEmpty() && !it.hasNext })
 
-            val slowCompanion = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString()), "Vpoisk")
+            val bilingualStart = source.requests.size
+            check(plugin.search("женщина", 1).ids() == listOf(20, 1, 2, 3, 4, 5, 6))
+            val bilingualNext = plugin.search("женщина", 2)
+            check(bilingualNext.ids() == (7..11).toList() && !bilingualNext.hasNext)
+            check(source.requests.drop(bilingualStart).toSet() == setOf("женщина" to 1, "woman" to 1, "woman" to 2))
+
+            val smallSource = GenreFeedCatalogue(poster.toURI().toString(), true)
+            val small = ReliableProvider(smallSource)
+            check(small.search("бдсм", 1).ids() == listOf(1))
+            check(small.search("бдсм", 1).ids() == listOf(1) && smallSource.feedRequests == 1)
+
+            check(plugin.search("123", 1).hasNext)
+            check(plugin.search("123", 2).let { it.items.isEmpty() && !it.hasNext })
+            check(!plugin.search("123", 1).hasNext)
+
+            val slowSource = SlowTranslationCatalogue(poster.toURI().toString())
+            val slowCompanion = ReliableProvider(slowSource, "Vpoisk")
             val fast = slowCompanion.search("подруга", 1)
             check(fast.ids() == (1..5).toList() && fast.hasNext)
             val deferred = slowCompanion.search("подруга", 2)
             check(deferred.ids() == (6..9).toList() && !deferred.hasNext)
+            check(slowSource.originalRequests == 1) { "Scrolling fetched the completed original page again" }
 
             val sparse = ReliableProvider(SparseCatalogue(poster.toURI().toString()), "BdsmPorn")
             val expanded = sparse.search("обучение", 1)

@@ -184,6 +184,26 @@ fun main(args: Array<String>) {
         val search = stage("search", 23_000, { cardFields(it.items) + ("hasNext" to it.hasNext) }) {
             api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
         }
+        if (args.getOrNull(3) == "quick-speed") {
+            val searchCard = search?.items.orEmpty().firstOrNull { !unsuitableSample.containsMatchIn(it.name) }
+            val card = searchCard ?: home.orEmpty().firstOrNull { !unsuitableSample.containsMatchIn(it.name) }
+            if (card == null) {
+                report("detail", "no_sample")
+                report("listing_cover", "no_sample")
+            } else {
+                stage("detail", 23_000, { mapOf("from" to if (searchCard != null) "search" else "home") }) {
+                    api.load(card.url)?.takeIf { it.name.isNotBlank() } ?: throw CheckFailure("empty")
+                }
+                stage("listing_cover", 6000, { mapOf("http" to it) }) {
+                    val poster = card.posterUrl?.takeIf(String::isNotBlank) ?: throw CheckFailure("missing")
+                    if (poster.startsWith("file:")) {
+                        if (!java.io.File(java.net.URI(poster)).isFile) throw CheckFailure("missing")
+                        null
+                    } else bytes(poster, card.posterHeaders.orEmpty(), media = false)
+                }
+            }
+            return@runBlocking
+        }
         if (search?.hasNext == true) {
             stage("next_page", 23_000, { cardFields(it) }) {
                 val next = api.search(query, 2)?.items.orEmpty()

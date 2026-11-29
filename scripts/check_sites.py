@@ -34,15 +34,17 @@ def proxy_options():
     return options
 
 
-def probe(module, libraries, classes, sample_count, query=None, search_only=False):
+def probe(module, libraries, classes, sample_count, query=None, search_only=False, quick_speed=False):
+    mode = ['quick-speed'] if quick_speed else ['search-only'] if search_only else []
     command = [
         'java', *proxy_options(), '-cp', os.pathsep.join(map(str, [*libraries, classes])),
         'com.cloudextensions.probes.SiteHealthProbeKt', module['entryClass'], query or QUERIES[module['language']], str(sample_count),
-        *(['search-only'] if search_only else []),
+        *mode,
     ]
     status = 'probe_error'
     try:
-        process = subprocess.run(command, capture_output=True, timeout=155 + 85 * ((sample_count - 1) // 2))
+        timeout = 85 if quick_speed else 155 + 85 * ((sample_count - 1) // 2)
+        process = subprocess.run(command, capture_output=True, timeout=timeout)
         log = process.stdout
         if process.returncode == 0:
             status = 'complete'
@@ -59,6 +61,10 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
     report = {'provider': module['id'], 'status': status, 'checks': checks,
               'samples': [{'number': number, 'checks': samples[number]} for number in sorted(samples)]}
     completed = [sample['video']['status'] for sample in samples.values() if 'video' in sample]
+    if quick_speed:
+        print(module['id'], ' '.join(f'{name}={speed_cell(checks.get(name))}'
+                                    for name in ('home', 'search', 'detail', 'listing_cover')), flush=True)
+        return report
     if search_only:
         search = checks.get('search', {})
         repeat = checks.get('repeat_search', {})
@@ -74,6 +80,16 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
 
 
 def summary(report):
+    if report.get('quickSpeed'):
+        lines = ['## CloudStream quick speed check', '',
+                 'One JVM SDK pass per source. Detail uses the first eligible search result, or a homepage card when search is empty or unavailable. Image time checks the first bytes of the listing image.', '',
+                 '| Source | Home | Search | Details | Listing image |',
+                 '| --- | --- | --- | --- | --- |']
+        for site in report['providers']:
+            checks = site['checks']
+            cells = [speed_cell(checks.get(name)) for name in ('home', 'search', 'detail', 'listing_cover')]
+            lines.append('| ' + ' | '.join([site['provider'], *cells]) + ' |')
+        return '\n'.join(lines) + '\n'
     if report.get('searchOnly'):
         lines = ['## CloudStream search check', '',
                  '| Source | Search | First page | Search time (ms) | Covers | Page 2 | Empty query |',
@@ -114,6 +130,13 @@ def format_status(check):
     return status if check.get('http') is None else f"{status} ({check['http']})"
 
 
+def speed_cell(check):
+    if not check:
+        return '—'
+    elapsed = f"{check['ms'] / 1000:.2f} s"
+    return elapsed if check['status'] == 'ok' else f"{format_status(check)}, {elapsed}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tools', type=Path, default=ROOT / '.tools')
@@ -123,7 +146,9 @@ def main():
     parser.add_argument('--samples', type=int, choices=range(1, 11), default=2, metavar='1–10',
                         help='Number of distinct cards to check per source (default: 2)')
     parser.add_argument('--query', help='Use a specific query for every selected provider')
-    parser.add_argument('--search-only', action='store_true', help='Check search, first three covers and previous search regressions')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--search-only', action='store_true', help='Check search, first three covers and previous search regressions')
+    mode.add_argument('--quick-speed', action='store_true', help='Time home, search, card opening and its listing image once per source')
     args = parser.parse_args()
     available = modules()
     selection = set(args.provider) if args.provider else FOCUSED if args.selection == 'focused' else set()
@@ -154,7 +179,8 @@ def main():
             checks = []
             for compiled in as_completed(compiles):
                 module = compiles[compiled]
-                checks.append(network.submit(probe, module, [harness, *libraries, common], compiled.result(), args.samples, args.query, args.search_only))
+                checks.append(network.submit(probe, module, [harness, *libraries, common], compiled.result(),
+                                             args.samples, args.query, args.search_only, args.quick_speed))
             for checked in as_completed(checks):
                 site = checked.result()
                 results[site['provider']] = site
@@ -164,6 +190,7 @@ def main():
         'sampleLimit': args.samples,
         'query': args.query,
         'searchOnly': args.search_only,
+        'quickSpeed': args.quick_speed,
         'providers': [results[module['id']] for module in selected],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -89,6 +89,8 @@ class VpoiskProvider: RussianProvider(SiteSpec(
         Section("Японцы","/cat/%D0%AF%D0%BF%D0%BE%D0%BD%D1%86%D1%8B/"),
     )
 )) {
+    override val requiresListingReview = true
+
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/")
             .addQueryParameter("q", term).build().toString())
