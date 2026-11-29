@@ -472,7 +472,7 @@ class ReliableProvider(
             (source as? AdaptedProvider)?.translateQueries == false)) {
             return (source.search(query, page) ?: newSearchResponseList(emptyList(), false)).also { onListing(it, true) }
         }
-        data class Batch(val response: SearchResponseList?, val error: Exception? = null)
+        data class Batch(val term: String, val response: SearchResponseList?, val error: Exception? = null)
         suspend fun branch(term: String): Batch = try {
             val response = source.search(term, page)
             if (response != null) {
@@ -482,15 +482,14 @@ class ReliableProvider(
                     .take(3).map { normalizeCard(it, title = it.name) }.toList()
                 ImagePrefetch.warm(first, priority = true)
             }
-            Batch(response)
+            Batch(term, response)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Batch(null, e)
+            Batch(term, null, e)
         }
         val russianOnly = (source as? SearchPolicy)?.russianTitlesOnly == true
-        val searchBothLanguages = providerId == "BdsmPorn" ||
-            providerId == "ProstoPorno" && Translation.isProstoNurseQuery(query)
+        val searchBothLanguages = providerId == "BdsmPorn" || providerId == "ProstoPorno"
         val forms = aliases.ifEmpty { Translation.searchForms(query, providerId) }.filterNot {
             (russianOnly && Translation.target(it) == "ru") ||
                 (!searchBothLanguages && lang == "ru" && Translation.target(query) == "ru" && Translation.target(it) == "en")
@@ -529,7 +528,20 @@ class ReliableProvider(
                 replies.mapNotNull { it.second }
             }
         }
-        val responses = batches.mapNotNull { it.response }
+        val translatedTerm = if (providerId == "ProstoPorno" && forms.isEmpty() && Translation.target(query) == "ru") {
+            batches.firstOrNull { it.term != query && !it.response?.items.isNullOrEmpty() }?.term
+        } else null
+        val responses = batches.mapNotNull { batch ->
+            val response = batch.response ?: return@mapNotNull null
+            if (translatedTerm == null || batch.term != query || response.items.size !in 1..2) return@mapNotNull response
+            // A weak English result can be unrelated even when the translated search finds real matches.
+            val matching = response.items.filter { card ->
+                val text = (listOf(card.name) + Metadata.cardTags(card.url)).joinToString(" ")
+                SearchListingEvidence.matchesTitle(text, query) ||
+                    SearchListingEvidence.matchesTitle(text, translatedTerm)
+            }
+            newSearchResponseList(matching, response.hasNext)
+        }
         history.reviewRank = if (requiresListingReview && responses.count { it.items.isNotEmpty() } > 1) {
             buildMap {
                 for (response in responses) response.items.forEachIndexed { index, card ->

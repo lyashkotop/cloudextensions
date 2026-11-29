@@ -5,12 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object SearchListingEvidence {
-    private val prostoNurse = Regex(
-        """(?iu)(?<![\p{L}\p{N}])(?:nurses?|медс[её]стр(?:а|ы|у|е|ой|ою|ам|ами|ах)|медсест[её]р|медицинск(?:ая сестра|ие с[её]стры|ую сестру|ой сестрой))(?![\p{L}\p{N}])""",
-    )
-
-    fun prostoNurseMatches(value: String): Boolean = prostoNurse.containsMatchIn(Metadata.clean(value))
-
     /** xHamster's suggestions and popular videos are separate from its result count and list. */
     fun xHamsterResults(state: JSONObject): JSONArray? {
         val count = state.optJSONObject("searchTitleSummaryComponent")?.optString("resultCount").orEmpty()

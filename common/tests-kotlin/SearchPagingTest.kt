@@ -14,7 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
-private class SearchCatalogue(private val poster: String) : MainAPI() {
+private class SearchCatalogue(private val poster: String, private val noisyEnglish: Boolean = false) : MainAPI() {
     override var lang = "ru"
     override var mainUrl = "https://catalogue.example"
     val requests = mutableListOf<Pair<String, Int>>()
@@ -24,6 +24,7 @@ private class SearchCatalogue(private val poster: String) : MainAPI() {
         val ids = when {
             query == "amateur" && page == 1 -> 1..47
             query == "amateur" && page == 2 -> 47..53
+            query == "girlfriend" && noisyEnglish -> 90..90
             query == "подруга" || query == "girlfriend" -> 1..6
             else -> IntRange.EMPTY
         }
@@ -132,6 +133,10 @@ internal fun testSearchPaging() {
             val previous = source.requests.size
             check(plugin.search("подруга", 1).items.size == 6)
             check(source.requests.drop(previous).toSet() == setOf("подруга" to 1, "girlfriend" to 1))
+            val noisy = SearchCatalogue(poster.toURI().toString(), noisyEnglish = true)
+            val prosto = ReliableProvider(noisy, "ProstoPorno")
+            check(prosto.search("girlfriend", 1).ids() == (1..6).toList())
+            check(noisy.requests.toSet() == setOf("подруга" to 1, "girlfriend" to 1))
             check(plugin.search("absent", 1).let { it.items.isEmpty() && !it.hasNext })
 
             val slowCompanion = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString()), "Vpoisk")

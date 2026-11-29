@@ -9,11 +9,6 @@ import org.json.JSONTokener
 private var checks=0
 private fun verify(value:Boolean,message:String){checks++;check(value){message}}
 fun main(args:Array<String>) {
-    verify(listOf("Night shift nurse", "Смена медсёстры", "Разговор с медицинской сестрой").all {
-        SearchListingEvidence.prostoNurseMatches(it)
-    } && listOf("Nursery", "Популярная подборка", "").none {
-        SearchListingEvidence.prostoNurseMatches(it)
-    }, "ProstoPorno nurse search rejects unrelated cards and accepts verified English and Russian terms")
     testSearchPaging()
     testRecommendations()
     verify(!ContentPolicy.accepts("Example SCAT video") &&
