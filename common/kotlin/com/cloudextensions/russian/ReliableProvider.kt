@@ -489,11 +489,13 @@ class ReliableProvider(
             Batch(null, e)
         }
         val russianOnly = (source as? SearchPolicy)?.russianTitlesOnly == true
+        val searchBothLanguages = providerId == "BdsmPorn" ||
+            providerId == "ProstoPorno" && Translation.isProstoNurseQuery(query)
         val forms = aliases.ifEmpty { Translation.searchForms(query, providerId) }.filterNot {
             (russianOnly && Translation.target(it) == "ru") ||
-                (providerId != "BdsmPorn" && lang == "ru" && Translation.target(query) == "ru" && Translation.target(it) == "en")
+                (!searchBothLanguages && lang == "ru" && Translation.target(query) == "ru" && Translation.target(it) == "en")
         }
-        val skipTranslation = (providerId != "BdsmPorn" && lang == "ru" && Translation.target(query) == "ru") ||
+        val skipTranslation = (!searchBothLanguages && lang == "ru" && Translation.target(query) == "ru") ||
             (russianOnly && Translation.target(query) == "en")
         if (forms.isEmpty() && skipTranslation) {
             return (source.search(query, page) ?: newSearchResponseList(emptyList(), false)).also { onListing(it, true) }
