@@ -117,7 +117,7 @@ internal fun testSearchPaging() {
             val first = plugin.search("amateur", 1)
             check(first.ids() == (1..20).toList() && first.hasNext)
             check(first.items.take(3).all { it.posterUrl == poster.toURI().toString() })
-            check(source.requests.none { Translation.target(it.first) == "en" })
+            check("домашнее" to 1 in source.requests)
 
             val second = plugin.search("amateur", 2)
             check(second.ids() == (21..40).toList() && second.hasNext)
@@ -133,11 +133,14 @@ internal fun testSearchPaging() {
             val previous = source.requests.size
             check(plugin.search("подруга", 1).items.size == 6)
             check(source.requests.drop(previous).toSet() == setOf("подруга" to 1, "girlfriend" to 1))
+            val english = source.requests.size
+            check(plugin.search("girlfriend", 1).ids() == (1..6).toList())
+            check(source.requests.drop(english).toSet() == setOf("girlfriend" to 1, "подруга" to 1))
             val noisy = SearchCatalogue(poster.toURI().toString(), noisyEnglish = true)
             val prosto = ReliableProvider(noisy, "ProstoPorno")
             check(prosto.search("girlfriend", 1).ids() == (1..6).toList())
             check(noisy.requests.toSet() == setOf("подруга" to 1, "girlfriend" to 1))
-            check(plugin.search("absent", 1).let { it.items.isEmpty() && !it.hasNext })
+            check(plugin.search("absent942", 1).let { it.items.isEmpty() && !it.hasNext })
 
             val slowCompanion = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString()), "Vpoisk")
             val fast = slowCompanion.search("подруга", 1)

@@ -489,13 +489,10 @@ class ReliableProvider(
             Batch(term, null, e)
         }
         val russianOnly = (source as? SearchPolicy)?.russianTitlesOnly == true
-        val searchBothLanguages = providerId == "BdsmPorn" || providerId == "ProstoPorno"
         val forms = aliases.ifEmpty { Translation.searchForms(query, providerId) }.filterNot {
-            (russianOnly && Translation.target(it) == "ru") ||
-                (!searchBothLanguages && lang == "ru" && Translation.target(query) == "ru" && Translation.target(it) == "en")
+            russianOnly && Translation.target(it) == "ru"
         }
-        val skipTranslation = (!searchBothLanguages && lang == "ru" && Translation.target(query) == "ru") ||
-            (russianOnly && Translation.target(query) == "en")
+        val skipTranslation = russianOnly && Translation.target(query) == "en"
         if (forms.isEmpty() && skipTranslation) {
             return (source.search(query, page) ?: newSearchResponseList(emptyList(), false)).also { onListing(it, true) }
         }
@@ -561,9 +558,7 @@ class ReliableProvider(
     ): List<SearchResponseList> = coroutineScope {
         // This provider searches its catalogue itself and requires each title to match.
         if (providerId == "BdsmPorn") return@coroutineScope emptyList()
-        val englishOnly = lang == "ru" && Translation.target(query) == "ru"
         val terms = aliases.ifEmpty { TaxonomySearch.terms(query) }
-            .filterNot { englishOnly && Translation.target(it) == "en" }.toSet()
         val policy = source as? SearchPolicy
         if (terms.isEmpty() || (aliases.isEmpty() && (policy?.includeTaxonomyResults == false ||
             source is NoodlePosterSource && policy?.translateQueries == false))) {
@@ -593,8 +588,7 @@ class ReliableProvider(
         val tasks = if (saved != null) pending(saved) else {
             val declared = (native?.spec?.searchSections.orEmpty() + source.mainPage.map { Section(it.name, it.data) })
                 .filter {
-                    (!englishOnly || Translation.target(it.name) != "en") &&
-                        TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) &&
+                    TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) &&
                         (TaxonomySearch.kind(it.path) != null || source is NoodlePosterSource && !it.path.startsWith('/') ||
                             aliases.isNotEmpty() && native != null && it.path.trim('/').isNotEmpty() &&
                             Translation.searchAliases(it.path.trim('/')).any(terms::contains))
@@ -606,7 +600,7 @@ class ReliableProvider(
                 }
             }.orEmpty()
             val used = declared.mapTo(mutableSetOf(), ::sectionKey)
-            val discovered = linked.filter { (!englishOnly || Translation.target(it.name) != "en") && used.add(sectionKey(it)) }
+            val discovered = linked.filter { used.add(sectionKey(it)) }
             history.taxonomy = declared + discovered
             declaredTasks + pending(discovered)
         }
