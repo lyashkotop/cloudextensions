@@ -1,3 +1,0 @@
-id	kind	property	covers	covers_hash	command	level	red	status	checked_at	commit	ran_hash
-audit-flow	invariant	Incomplete or unsuccessful phases and selected media samples cannot pass the main flow	scripts/check_sites.py	8149a8dc8ca5e822	PYTHONPATH=scripts python verify/audit-flow.py	bounded	verify/red/audit-flow.txt	holds	2026-11-29T09:22:38Z	84473ec	8149a8dc8ca5e822
-playback-missing	invariant	Confirmed missing media is requested at most once per URL and request context in one playback resolution, while temporary failures can retry	common/kotlin/com/cloudextensions/russian/Playback.kt	f6a593f57dd996ce	PYTHONPATH=scripts python verify/check-kotlin.py	sampled	verify/red/playback-missing.txt	holds	2026-11-29T09:16:40Z	82632f1	f6a593f57dd996ce

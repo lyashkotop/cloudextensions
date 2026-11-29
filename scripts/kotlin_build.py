@@ -16,7 +16,7 @@ LIBRARIES = ('cloudstream-sdk.jar', 'kotlin-stdlib-2.1.0.jar', 'jsoup-1.18.3.jar
              'jackson-module-kotlin-2.17.2.jar', 'rhino-1.8.0.jar')
 
 
-def compile_sources(tools, sources, destination, extra=(), friends=()):
+def compile_sources(tools, sources, destination, extra=()):
     if destination.exists():
         shutil.rmtree(destination)
     libraries = [tools / name for name in LIBRARIES] + list(extra)
@@ -24,7 +24,6 @@ def compile_sources(tools, sources, destination, extra=(), friends=()):
                     '-no-stdlib', '-no-reflect', '-Xskip-metadata-version-check',
                     '-Xno-param-assertions', '-Xno-call-assertions', '-Xno-receiver-assertions',
                     '-Xlambdas=class', '-Xsam-conversions=class', '-jvm-target', '1.8',
-                    *[f'-Xfriend-paths={path.resolve()}' for path in friends],
                     '-cp', os.pathsep.join(map(str, libraries)), '-d', str(destination),
                     *map(str, sources)], check=True)
 
@@ -33,7 +32,7 @@ def prepare(tools, temporary):
     common = temporary / 'kotlin-common'
     compile_sources(tools, sorted((ROOT / 'common/kotlin').rglob('*.kt')), common)
     tests = temporary / 'kotlin-tests'
-    compile_sources(tools, sorted((ROOT / 'common/tests-kotlin').rglob('*.kt')), tests, [common], friends=[common])
+    compile_sources(tools, sorted((ROOT / 'common/tests-kotlin').rglob('*.kt')), tests, [common])
     probe_runtime = json.loads((ROOT / 'common/tools/probe-toolchain.json').read_text())
     runtime = [tools / item['file'] for item in probe_runtime]
     classpath = os.pathsep.join(map(str, [tests, common, *runtime, *(tools / name for name in LIBRARIES)]))

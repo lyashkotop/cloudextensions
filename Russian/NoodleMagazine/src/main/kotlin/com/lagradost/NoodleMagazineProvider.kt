@@ -94,14 +94,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         return if (home) Network.cataloguePage(localized, referer) else Network.page(localized, referer)
     }
     private fun response(card:VideoCard):SearchResponse=newMovieSearchResponse(card.title,card.url,TvType.NSFW){posterUrl=card.poster;posterHeaders=Network.headers(referer(card.url))}
-    private suspend fun results(query: String, page: Int): SearchResponseList {
-        val request = route(query, page)
-        val document = document(request)
-        val cards = Metadata.searchCards(document, spec, request).map(::response)
-        val hasNext = cards.isNotEmpty() && document.select("#list_videos ~ .more[data-i18n=show_more][data-page]")
-            .any { it.attr("data-page").toIntOrNull() == page }
-        return newSearchResponseList(cards, hasNext)
-    }
+    private suspend fun results(query:String,page:Int):List<SearchResponse>{val request=route(query,page);return Metadata.searchCards(document(request),spec,request).map(::response)}
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse {
         val section = mainPage.firstOrNull { it.data == request.data }
         if (page < 1 || section == null) return newHomePageResponse(emptyList(), false)
@@ -226,8 +219,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
 
     override suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList {
-        // Text labels use the same /video/<query> route as the native search.
-        if (category != homemade && !category.startsWith('/')) return search(category, page)
         val cards = if (category == homemade) groupedHomeCards(page, home = false) else categoryCards(category, page)
         return newSearchResponseList(cards.map(::response), cards.isNotEmpty())
     }
@@ -236,8 +227,8 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     override suspend fun search(query:String,page:Int):SearchResponseList {
         val input=Metadata.clean(query)
         if(input.isBlank()||page<1)return newSearchResponseList(emptyList(),false)
-        val key = "$mainUrl\n${ContentPolicy.enabled}\n$input"
-        return searchPages.searchPage(key, page) { results(input, page) }
+        val fresh = searchPages.page(input, page) { results(input, page) }
+        return newSearchResponseList(fresh, fresh.isNotEmpty())
     }
     override suspend fun posterPage(url: String): Document = document(PageRequest(url))
 
@@ -250,7 +241,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         if(!ContentPolicy.accepts(detail.title,detail.tags))throw ErrorLoadingException("Video hidden by category filter")
         var related=NoodleCatalogue.distinct(Metadata.cards(page,spec.copy(cards="div.item")).map(::response), url)
         if(related.isEmpty())detail.tags.firstOrNull{ContentPolicy.accepts(it)}?.let{tag->
-            related = cardRecommendations(950) { NoodleCatalogue.distinct(results(tag, 1).items, url) }
+            related = cardRecommendations(950) { NoodleCatalogue.distinct(results(tag, 1), url) }
         }
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url){
             posterUrl=detail.poster;posterHeaders=Network.headers(referer(url));plot=Metadata.plot(detail).replaceFirst(descriptionFooter, "").trimEnd();tags=detail.tags;recommendations=related

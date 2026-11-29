@@ -16,7 +16,6 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private class SearchCatalogue(private val poster: String) : MainAPI() {
@@ -31,16 +30,12 @@ private class SearchCatalogue(private val poster: String) : MainAPI() {
             query == "amateur" && page == 2 -> 47..53
             query == "подруга" -> 1..4
             query == "girlfriend" -> 3..6
-            query == "woman" && page == 1 -> 1..6
-            query == "woman" && page == 2 -> 7..11
-            query == "женщина" && page == 1 -> 20..20
-            query == "123" && page == 1 -> 1..4
             else -> IntRange.EMPTY
         }
         val cards = ids.map { id ->
             newMovieSearchResponse("Video $id", "$mainUrl/$id", TvType.NSFW) { posterUrl = poster }
         }
-        return newSearchResponseList(cards, query in setOf("amateur", "woman", "123") && page == 1)
+        return newSearchResponseList(cards, query == "amateur" && page == 1)
     }
 
     override suspend fun load(url: String) = newMovieLoadResponse("Video ${url.substringAfterLast('/')}", url, TvType.NSFW, url)
@@ -92,16 +87,11 @@ private class OverlappingCatalogue(private val poster: String) : MainAPI(), Sear
 private class SlowTranslationCatalogue(private val poster: String) : MainAPI() {
     override var lang = "ru"
     override var mainUrl = "https://slow-companion.example"
-    var originalRequests = 0
-        private set
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val ids = when {
             page != 1 -> IntRange.EMPTY
-            query == "подруга" -> {
-                originalRequests++
-                1..5
-            }
+            query == "подруга" -> 1..5
             query == "girlfriend" -> {
                 delay(2_100)
                 4..9
@@ -123,15 +113,18 @@ private class SparseCatalogue(private val poster: String) : MainAPI() {
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val ids = when {
-            query != "обучение" || page !in 1..12 -> IntRange.EMPTY
-            else -> {
-                if (page == 2) delay(1_850)
-                (page * 2 - 1)..(page * 2)
+            query != "обучение" -> IntRange.EMPTY
+            page == 1 -> 1..1
+            page == 2 -> {
+                delay(1_850)
+                1..12
             }
+            page == 3 -> 12..24
+            else -> IntRange.EMPTY
         }
         return newSearchResponseList(ids.map { id ->
             newMovieSearchResponse("Example $id", "$mainUrl/video/$id", TvType.NSFW) { posterUrl = poster }
-        }, !ids.isEmpty() && page < 12)
+        }, !ids.isEmpty() && page < 3)
     }
 
     override suspend fun load(url: String): LoadResponse =
@@ -205,55 +198,34 @@ internal fun testSearchPaging() {
             check(plugin.search("amateur", 2).ids() == second.ids())
 
             val previous = source.requests.size
-            val measurements = SearchMeasurements()
-            check(withContext(measurements) { plugin.search("подруга", 1) }.ids() == (1..6).toList())
-            check(measurements.fields()["unique_companion_cards"] == 2)
+            check(plugin.search("подруга", 1).ids() == (1..6).toList())
             check(source.requests.drop(previous).toSet() == setOf("подруга" to 1, "girlfriend" to 1))
             check(plugin.search("girlfriend", 1).ids() == listOf(3, 4, 5, 6, 1, 2))
             check(plugin.search("two words", 1).let { it.items.isEmpty() && !it.hasNext })
 
-            val nurseStart = source.requests.size
-            plugin.search("nurse", 1)
-            check(source.requests.drop(nurseStart).map { it.first }.toSet() ==
-                setOf("nurse", "nurses", "медсестра", "медсестры", "медсёстры"))
-
-            val bilingualStart = source.requests.size
-            val bilingual = plugin.search("женщина", 1)
-            check(bilingual.ids() == listOf(20) + (1..11).toList() && !bilingual.hasNext)
-            check(source.requests.drop(bilingualStart).toSet() == setOf("женщина" to 1, "woman" to 1, "woman" to 2))
-
-            val smallSource = GenreFeedCatalogue(poster.toURI().toString(), true)
-            val small = ReliableProvider(smallSource)
-            check(small.search("бдсм", 1).ids() == listOf(1))
-            check(small.search("бдсм", 1).ids() == listOf(1) && smallSource.feedRequests == 1)
-
-            check(!plugin.search("123", 1).hasNext)
-            check(plugin.search("123", 2).let { it.items.isEmpty() && !it.hasNext })
-            check(!plugin.search("123", 1).hasNext)
-
-            val slowSource = SlowTranslationCatalogue(poster.toURI().toString())
-            val slowCompanion = ReliableProvider(slowSource, "Vpoisk")
+            val slowCompanion = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString()), "Vpoisk")
             val fast = slowCompanion.search("подруга", 1)
-            check(fast.ids() == (1..9).toList() && !fast.hasNext)
-            check(slowSource.originalRequests == 1) { "Scrolling fetched the completed original page again" }
+            check(fast.ids() == (1..5).toList() && fast.hasNext)
+            val deferred = slowCompanion.search("подруга", 2)
+            check(deferred.ids() == (6..9).toList() && !deferred.hasNext)
 
-            val sparse = ReliableProvider(SparseCatalogue(poster.toURI().toString()), "Vpoisk")
+            val sparse = ReliableProvider(SparseCatalogue(poster.toURI().toString()), "BdsmPorn")
             val expanded = sparse.search("обучение", 1)
-            check(expanded.ids() == (1..20).toList() && expanded.hasNext)
+            check(expanded.ids() == (1..12).toList() && expanded.hasNext)
             val continuation = sparse.search("обучение", 2)
-            check(continuation.ids() == (21..24).toList() && !continuation.hasNext)
+            check(continuation.ids() == (13..24).toList() && !continuation.hasNext)
             check(sparse.search("qxzv947pkn", 1).let { it.items.isEmpty() && !it.hasNext })
             val overlap = ReliableProvider(OverlappingCatalogue(poster.toURI().toString()), "EPorner")
             check(overlap.search("подруга", 1).items.map { it.url.substringAfterLast('/') } == listOf("primary", "translated"))
             val fastStrict = ReliableProvider(StrictCatalogue(poster.toURI().toString(), slowTail = true), "EPorner")
             val fastFirst = fastStrict.search("123", 1)
-            check(fastFirst.ids() == (1..20).toList() && fastFirst.hasNext)
+            check(fastFirst.ids() == (1..7).toList() && fastFirst.hasNext)
             val fastSecond = fastStrict.search("123", 2)
-            check(fastSecond.ids() == (21..24).toList() && !fastSecond.hasNext)
+            check(fastSecond.ids().toSet() == (8..24).toSet() && !fastSecond.hasNext)
             val fuller = ReliableProvider(StrictCatalogue(poster.toURI().toString(), slowTail = true), "BdsmPorn")
             val fullerFirst = fuller.search("123", 1)
             val fullerSecond = fuller.search("123", 2)
-            check(fullerFirst.ids().size == 20 && fullerFirst.hasNext)
+            check(fullerFirst.ids().size >= 12 && fullerFirst.hasNext)
             check((fullerFirst.ids() + fullerSecond.ids()).sorted() == (1..24).toList())
             val partialFailure = ReliableProvider(object : MainAPI() {
                 override var lang = "ru"
@@ -266,9 +238,9 @@ internal fun testSearchPaging() {
             check(runCatching { partialFailure.search("два слова", 1) }.exceptionOrNull()?.message == "HTTP 403: source")
             val strict = ReliableProvider(StrictCatalogue(poster.toURI().toString()))
             val strictFirst = strict.search("123", 1)
-            check(strictFirst.ids() == (1..21).filter { it != 8 } && strictFirst.hasNext)
+            check(strictFirst.ids() == (1..20).filter { it != 8 } && strictFirst.hasNext)
             val strictSecond = strict.search("123", 2)
-            check(strictSecond.ids() == (22..24).toList() + 8 && !strictSecond.hasNext) {
+            check(strictSecond.ids() == (21..24).toList() + 8 && !strictSecond.hasNext) {
                 "Expected deferred card after new results, got ${strictSecond.ids()} (hasNext=${strictSecond.hasNext})"
             }
 

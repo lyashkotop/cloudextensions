@@ -323,7 +323,7 @@ object Network {
         }
     }
 
-    internal suspend fun <T> read(request: Request, client: OkHttpClient, parse: (Response) -> T): T = measureSearch("http_read") {
+    internal suspend fun <T> read(request: Request, client: OkHttpClient, parse: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -343,5 +343,4 @@ object Network {
                 }
             })
         }
-    }
 }

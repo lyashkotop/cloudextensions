@@ -149,14 +149,15 @@ class PornoRussiaProvider : RussianProvider(
                 jobs.forEach { it.cancel() }
             }
             paths = following
-            if (matchedUrls.isNotEmpty() || paths.isEmpty()) break
+            if (matchedUrls.isNotEmpty()) {
+                val next = (paths + retries).distinct()
+                if (next.isNotEmpty()) response.body().appendElement("a").attr("rel", "next")
+                    .attr("href", searchCursor(term, next).toString())
+                break
+            }
+            if (paths.isEmpty()) break
         }
         if (!reachable) throw ErrorLoadingException("Порно Россия ТВ: каталог не ответил")
-        // An intermediate scan can be empty even when the source lists another catalogue page.
-        // Keep advancing real cursors on scroll; don't advertise an empty first search.
-        val next = if (matchedUrls.isNotEmpty()) (paths + retries).distinct() else if (firstPage) emptyList() else paths
-        if (next.isNotEmpty()) response.body().appendElement("a").attr("rel", "next")
-            .attr("href", searchCursor(term, next).toString())
         response
     }
 

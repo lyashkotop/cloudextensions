@@ -88,9 +88,12 @@ fun main(args: Array<String>) {
                 val first = api.search("порка", 1)
                 val ids = first.items.map { it.url.substringAfterLast('/').toInt() }
                 println("$mode first=$ids hasNext=${first.hasNext}")
-                val expected = if (mode == "native") (1..9).toList() else (1..8).toList()
-                check(ids == expected && !first.hasNext) { "Expected $expected, got $ids" }
-                if (mode == "native") check(("порка" to 4) in requested)
+                check(ids == (1..8).toList()) { "Expected eight unique ordered matches, got $ids" }
+                if (mode == "native") {
+                    check(first.hasNext && ("порка" to 3) in requested && ("порка" to 4) !in requested)
+                    val following = api.search("порка", 2)
+                    check(following.items.map { it.url.substringAfterLast('/') } == listOf("9") && !following.hasNext)
+                } else check(!first.hasNext)
                 val empty = api.search("qxzv947pkn", 1)
                 println("$mode empty=${empty.items.size} hasNext=${empty.hasNext}")
                 check(empty.items.isEmpty() && !empty.hasNext)

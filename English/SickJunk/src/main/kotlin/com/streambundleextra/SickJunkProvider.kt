@@ -6,7 +6,6 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 class SickJunkProvider: RussianProvider(SiteSpec(
  id="SickJunk",
@@ -21,9 +20,6 @@ class SickJunkProvider: RussianProvider(SiteSpec(
  sections=listOf(Section("Latest","/"))
 )) {
     override var lang = "en"
-
-    override suspend fun searchRequest(term: String): PageRequest =
-        PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/").query(null).addQueryParameter("s", term).build().toString())
 
     private val playerSelector = "video, iframe, embed, object, a[href$=.mp4], a[href$=.m3u8], [data-player-config]"
 

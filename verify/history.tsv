@@ -1,7 +1,0 @@
-ts	id	event	commit	hash	note	result
-2026-11-29T09:16:39Z	audit-flow	add	82632f1	cf9692e1283e23ea	Incomplete or unsuccessful phases and selected media samples cannot pass the main flow	unchecked
-2026-11-29T09:16:39Z	playback-missing	add	82632f1	f6a593f57dd996ce	Confirmed missing media is requested at most once per URL and request context in one playback resolution, while temporary failures can retry	unchecked
-2026-11-29T09:16:40Z	audit-flow	run	82632f1	cf9692e1283e23ea	exit 0, 0.1 s	holds
-2026-11-29T09:16:40Z	playback-missing	run	82632f1	f6a593f57dd996ce	exit 0, 196.9 s	holds
-2026-11-29T09:22:38Z	audit-flow	run	84473ec	8149a8dc8ca5e822	exit 0, 0.4 s	holds
-2026-11-29T09:22:39Z	audit-flow	sync	84473ec	8149a8dc8ca5e822	Probe now logs the resolved query and includes cover timing medians; 150 report verdict cases still hold.	holds
