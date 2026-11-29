@@ -640,9 +640,9 @@
     "fileHash": "sha256-b27b93bc7b39f9c1fcd28e9a56873301929ef557e2bb27cd8fee2121ca235b44"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/English/300/XRares.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/English/301/XRares.cs3",
     "status": 1,
-    "version": 300,
+    "version": 301,
     "apiVersion": 1,
     "name": "3 · EN · XRares",
     "internalName": "XRares",
@@ -656,7 +656,7 @@
     ],
     "language": "en",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/XRares.png",
-    "fileSize": 262804,
-    "fileHash": "sha256-d31974f54df69f46e0fa92049171d59ab7c037ba7aa086121dcdb35426fd2b7e"
+    "fileSize": 263109,
+    "fileHash": "sha256-f1f2a3b753918e0f5975ee06911589c0e1ab15e4a52ca1a8e24d0d915f229c14"
   }
 ]
