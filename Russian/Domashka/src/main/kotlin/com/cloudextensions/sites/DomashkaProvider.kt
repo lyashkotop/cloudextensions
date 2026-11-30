@@ -112,7 +112,11 @@ class DomashkaProvider : RussianProvider(
             }
         val titles = cards.map { it.second }.distinct()
         if (titles.isEmpty()) return document
-        val budget = if (address.encodedPath == "/search/") 1000L else 4500L
+        val budget = when {
+            address.encodedPath == "/search/" -> 1000L
+            request.allowNotFound && domashkaCategories.any { address.encodedPath.startsWith(it.path) } -> 650L
+            else -> 4500L
+        }
         val translated = RequestLimits.optional(budget) {
             coroutineScope {
                 titles.chunked(8).map { batch ->
