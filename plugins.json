@@ -20,9 +20,9 @@
     "fileHash": "sha256-90ea75eec85e940fb0289fc0f00d5971b7b3ed9fc6dca07091be0e1af2151cc0"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/312/Domashka.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/313/Domashka.cs3",
     "status": 1,
-    "version": 312,
+    "version": 313,
     "apiVersion": 1,
     "name": "1 · RU · Domashka.live",
     "internalName": "Domashka",
@@ -36,8 +36,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/Domashka.png",
-    "fileSize": 262577,
-    "fileHash": "sha256-65e24e46f89b2a2cb5c55bc9fce4a2f9b45d062f2ce5c6b12917564ae9297ad2"
+    "fileSize": 262723,
+    "fileHash": "sha256-0d5ac32c23b361cd7f18172fcff20bb4973c5c6cfe3dc615f505fc02d666100f"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/312/Ebalka.cs3",
