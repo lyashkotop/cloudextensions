@@ -60,7 +60,6 @@ class BdsmPornProvider : RussianProvider(
     ),
 ) {
     override val requiresListingReview = true
-    override val includeTaxonomyResults = false
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder()
@@ -181,10 +180,6 @@ class BdsmPornProvider : RussianProvider(
         val document = super.page(localized)
         val requested = request.url.toHttpUrl()
         val isSearch = requested.encodedPath.trimEnd('/') == "/search"
-        if (isSearch && !isSearchResult(requested, document)) {
-            // A suggested tag can be a redirect. Its feed is handled separately from title matches.
-            return Document(request.url).apply { attr("data-response-code", "404") }
-        }
         return document.clone().apply {
             if (isSearch) {
                 // The search shell includes a hidden empty-state message before JS finishes.
@@ -213,7 +208,9 @@ class BdsmPornProvider : RussianProvider(
         }
     }
 
-    private fun isSearchResult(requested: HttpUrl, document: Document): Boolean {
+    override fun isSearchResult(document: Document, route: PageRequest): Boolean {
+        val requested = route.url.toHttpUrl()
+        if (requested.encodedPath.trimEnd('/') != "/search") return true
         val actual = document.baseUri().toHttpUrlOrNull() ?: return false
         return actual.host in setOf(requested.host, "bdsm-porn.cc", "ru.bdsm-porn.cc") &&
             actual.encodedPath.trimEnd('/') == "/search" &&

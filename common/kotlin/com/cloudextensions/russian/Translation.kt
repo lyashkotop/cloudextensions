@@ -3,8 +3,10 @@ package com.cloudextensions.russian
 import java.net.URLEncoder
 import java.util.Collections
 import com.lagradost.cloudstream3.app
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.launch
 import okhttp3.Request
 import org.json.JSONArray
@@ -17,7 +19,7 @@ import java.util.Locale
 object Translation {
     @Volatile private var shared:SharedPreferences?=null
     fun configure(context:Context){shared=context.applicationContext.getSharedPreferences("cloudextensions-translations",Context.MODE_PRIVATE)}
-    private val dictionary=mapOf("girlfriend" to "подруга","girlfriends" to "подруги","bdsm" to "бдсм","training" to "обучение","guy" to "парень","woman" to "женщина","girl" to "девушка","man" to "мужчина","mother" to "мать","mom" to "мама","aunt" to "тётя","lesbian" to "лесбиянка","lesbians" to "лесбиянки","spanking" to "порка","two words" to "два слова", "russian slaves" to "русские рабыни", "russian slave" to "русская рабыня", "slave" to "рабыня")
+    private val dictionary=mapOf("girlfriend" to "подруга","girlfriends" to "подруги","bdsm" to "бдсм","training" to "обучение","guy" to "парень","nurse" to "медсестра","woman" to "женщина","girl" to "девушка","man" to "мужчина","mother" to "мать","mom" to "мама","aunt" to "тётя","lesbian" to "лесбиянка","lesbians" to "лесбиянки","spanking" to "порка","two words" to "два слова", "russian slaves" to "русские рабыни", "russian slave" to "русская рабыня", "slave" to "рабыня")
     private val searchGroups = listOf(
         setOf("домашка", "домашнее", "любительское", "homemade", "amateur", "amateurs"),
         setOf("бдсм", "bdsm"),
@@ -59,7 +61,13 @@ object Translation {
     }
 
     private const val TRANSLATION_TTL_MS = 86_400_000L
-    private val cache = Collections.synchronizedMap(BoundedMap<String, Pair<Long, String>>(256))
+    private const val FAILURE_TTL_MS = 30_000L
+    private data class Entry(val time: Long, val value: String?) {
+        fun fresh(now: Long) = now - time in 0 until (if (value == null) FAILURE_TTL_MS else TRANSLATION_TTL_MS)
+    }
+    private val cache = Collections.synchronizedMap(BoundedMap<String, Entry>(256))
+    private val localPending = mutableSetOf<String>()
+    private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun target(query: String): String? {
         val normalized=query.trim().replace(Regex("\\s+")," ")
         val words=normalized.split(' ')
@@ -93,80 +101,122 @@ object Translation {
         val phrase = Metadata.clean(query)
         return text(phrase, target(phrase) ?: return null)
     }
-    suspend fun text(query:String,target:String):String? {
+    suspend fun text(query: String, target: String): String? = cachedText(query, target, ::firstTranslation)
+
+    internal suspend fun cachedText(
+        query: String, target: String, translate: suspend (String, String, String) -> String?,
+    ): String? {
         require(target in listOf("ru","en"))
-        if(query.isBlank())return null
-        val normalized=query.trim().lowercase(Locale.ROOT)
-        val known=if(target=="ru")dictionary[normalized] else dictionary.entries.firstOrNull{it.value==normalized}?.key
-        if(known!=null)return known
-        val source = if (target == "en" && Regex("[а-яё]+(?:[\\s'-]+[а-яё]+)*").matches(normalized)) "ru" else "auto"
-        val key = "$source:$target:$normalized"
-        cache[key]?.takeIf { System.currentTimeMillis() - it.first < TRANSLATION_TTL_MS }?.let { return it.second }
-        val prefs=shared
-        val digest=java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString(""){"%02x".format(it)}
-        val started=System.currentTimeMillis()
-        if(prefs!=null)while(true) {
-            var busy=false
-            synchronized(prefs) {
-                val cached=prefs.getString(digest,null)
-                if(cached!=null && System.currentTimeMillis()-prefs.getLong(digest+".time",0)<TRANSLATION_TTL_MS)return cached
-                val stamp=prefs.getLong(digest+".pending",0)
-                busy=System.currentTimeMillis()-stamp<11_000
-                if(!busy)prefs.edit().putLong(digest+".pending",System.currentTimeMillis()).apply()
-            }
-            if(!busy)break
-            if(System.currentTimeMillis()-started>11_500)break
-            delay(50)
+        val normalized = query.trim().lowercase(Locale.ROOT)
+        if (normalized.isBlank()) return null
+        val known = if (target == "ru") dictionary[normalized] else dictionary.entries.firstOrNull { it.value == normalized }?.key
+        if (known != null) return known
+        val source = when {
+            target == "en" && Regex("[а-яё]+(?:[\\s'-]+[а-яё]+)*").matches(normalized) -> "ru"
+            target == "ru" && Regex("[a-z]+(?:[\\s'-]+[a-z]+)*").matches(normalized) -> "en"
+            else -> "auto"
         }
-        try {
-            val encoded=URLEncoder.encode(query,"UTF-8")
-            val languagePair = if (target == "en") "ru%7Cen" else "en%7Cru"
-            val endpoints=listOf(
-                "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=$source&tl=$target&q=$encoded",
-                "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
-                "https://translate.google.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
-                "https://api.mymemory.translated.net/get?q=$encoded&langpair=$languagePair",
-            )
-            val value = firstTranslation(endpoints, query, target)
-            if (value != null) {
+        val key = "$source:$target:$normalized"
+        val prefs = shared
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+            .joinToString("", prefix = "v2.") { "%02x".format(it) }
+        val pendingKey = "$digest.pending"
+        val timeKey = "$digest.time"
+        // Each extension has its own class loader. Android returns the same app preferences
+        // instance to all of them, so the reservation and result are shared across extensions.
+        val lock = prefs ?: cache
+        while (true) {
+            synchronized(lock) {
                 val now = System.currentTimeMillis()
-                cache[key] = now to value
-                prefs?.edit()?.putString(digest, value)?.putLong(digest + ".time", now)?.apply()
-            }
-            return value
-        } finally { prefs?.edit()?.remove(digest+".pending")?.apply() }
-    }
-    private suspend fun firstTranslation(endpoints: List<String>, query: String, target: String): String? = coroutineScope {
-        val results = Channel<String?>(endpoints.size)
-        val workers = endpoints.mapIndexed { index, endpoint ->
-            launch {
-                if (index > 0) delay(index * 200L)
-                val translation = RequestLimits.optional(3000) {
-                    val request = Request.Builder().url(endpoint)
-                        .header("User-Agent", Network.USER_AGENT)
-                        .header("Accept", "application/json").build()
-                    val raw = Network.read(request, app.baseClient) { response ->
-                        if (response.isSuccessful) response.body?.string() else null
-                    } ?: return@optional null
-                    when {
-                        index == 0 -> parseCompact(raw, target)
-                        request.url.host == "api.mymemory.translated.net" -> {
-                            val payload = JSONObject(raw)
-                            if (payload.optInt("responseStatus") != 200 || payload.optBoolean("quotaFinished")) null
-                            else valid(payload.optJSONObject("responseData")?.optString("translatedText").orEmpty(), target)
-                        }
-                        else -> parse(raw, target)
+                cache[key]?.takeIf { it.fresh(now) }?.let { return it.value }
+                if (prefs != null) {
+                    val entry = Entry(prefs.getLong(timeKey, 0), prefs.getString(digest, null))
+                    if (entry.fresh(now)) {
+                        cache[key] = entry
+                        return entry.value
                     }
                 }
-                results.send(translation?.takeUnless { it.equals(query, ignoreCase = true) })
+                val start = if (prefs == null) localPending.add(key) else {
+                    val reserved = now - prefs.getLong(pendingKey, 0) in 0 until FAILURE_TTL_MS
+                    if (!reserved) prefs.edit().putLong(pendingKey, now).apply()
+                    !reserved
+                }
+                if (start) workers.launch {
+                    var value: String? = null
+                    try {
+                        value = translate(query.trim(), source, target)
+                    } finally {
+                        synchronized(lock) {
+                            val entry = Entry(System.currentTimeMillis(), value)
+                            cache[key] = entry
+                            if (prefs == null) localPending.remove(key)
+                            else {
+                                val edit = prefs.edit().putLong(timeKey, entry.time).remove(pendingKey)
+                                if (entry.value == null) edit.remove(digest) else edit.putString(digest, entry.value)
+                                edit.apply()
+                            }
+                        }
+                    }
+                }
             }
-        }
-        try {
-            repeat(workers.size) { results.receive()?.let { return@coroutineScope it } }
-            null
-        } finally {
-            workers.forEach { it.cancel() }
+            delay(40)
         }
     }
 
+    private suspend fun firstTranslation(query: String, source: String, target: String): String? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val sourceLanguage = if (target == "en") "ru" else "en"
+        val languagePair = "$sourceLanguage%7C$target"
+        val wikidata = "https://www.wikidata.org/w/api.php".toHttpUrl().newBuilder()
+            .addQueryParameter("action", "wbsearchentities")
+            .addQueryParameter("search", query)
+            .addQueryParameter("language", sourceLanguage)
+            .addQueryParameter("uselang", target)
+            .addQueryParameter("format", "json")
+            .build()
+        val endpoints = listOf(
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=$source&tl=$target&q=$encoded",
+            "https://api.mymemory.translated.net/get?q=$encoded&langpair=$languagePair",
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
+            wikidata.toString(),
+            "https://translate.google.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
+        )
+        for (endpoint in endpoints) {
+            val value = RequestLimits.optional(1800) {
+                val request = Request.Builder().url(endpoint)
+                    .header("User-Agent", if (endpoint == wikidata.toString()) {
+                        "CloudExtensions/1.0 (https://github.com/lyashkotop/cloudextensions)"
+                    } else Network.USER_AGENT)
+                    .header("Accept", "application/json").build()
+                val raw = Network.read(request, app.baseClient) { response ->
+                    if (response.isSuccessful) response.body?.string() else null
+                } ?: return@optional null
+                when (request.url.host) {
+                    "clients5.google.com" -> parseCompact(raw, target)
+                    "api.mymemory.translated.net" -> {
+                        val payload = JSONObject(raw)
+                        if (payload.optInt("responseStatus") != 200 || payload.optBoolean("quotaFinished")) null
+                        else valid(payload.optJSONObject("responseData")?.optString("translatedText").orEmpty(), target)
+                    }
+                    "www.wikidata.org" -> parseWikidata(raw, query, sourceLanguage, target)
+                    else -> parse(raw, target)
+                }
+            }
+            if (value != null && !value.equals(query, ignoreCase = true)) return value
+        }
+        return null
+    }
+
+    fun parseWikidata(raw: String, query: String, source: String, target: String): String? {
+        val results = runCatching { JSONObject(raw).optJSONArray("search") }.getOrNull() ?: return null
+        for (i in 0 until results.length()) {
+            val entry = results.optJSONObject(i) ?: continue
+            val match = entry.optJSONObject("match") ?: continue
+            val label = entry.optJSONObject("display")?.optJSONObject("label") ?: continue
+            if (match.optString("language") == source && match.optString("text").equals(query, ignoreCase = true) &&
+                label.optString("language") == target
+            ) valid(label.optString("value"), target)?.let { return it }
+        }
+        return null
+    }
 }

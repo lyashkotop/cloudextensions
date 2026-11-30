@@ -465,13 +465,9 @@ class ReliableProvider(
     }
 
     private suspend fun upstreamSearch(
-        query: String, page: Int, history: SearchHistory, aliases: Set<String>,
-        onListing: (SearchResponseList, Boolean) -> Unit,
+        query: String, page: Int, history: SearchHistory, forms: List<String>,
+        companion: Deferred<String?>, onListing: (SearchResponseList, Boolean) -> Unit,
     ): SearchResponseList {
-        if (aliases.isEmpty() && ((source as? SearchPolicy)?.translateQueries == false ||
-            (source as? AdaptedProvider)?.translateQueries == false)) {
-            return (source.search(query, page) ?: newSearchResponseList(emptyList(), false)).also { onListing(it, true) }
-        }
         data class Batch(val term: String, val response: SearchResponseList?, val error: Exception? = null)
         suspend fun branch(term: String): Batch = try {
             val response = source.search(term, page)
@@ -488,19 +484,14 @@ class ReliableProvider(
         } catch (e: Exception) {
             Batch(term, null, e)
         }
-        val russianOnly = (source as? SearchPolicy)?.russianTitlesOnly == true
-        val forms = aliases.ifEmpty { Translation.searchForms(query, providerId) }.filterNot {
-            russianOnly && Translation.target(it) == "ru"
-        }
-        val skipTranslation = russianOnly && Translation.target(query) == "en"
-        if (forms.isEmpty() && skipTranslation) {
-            return (source.search(query, page) ?: newSearchResponseList(emptyList(), false)).also { onListing(it, true) }
-        }
         val batches = coroutineScope {
             if (forms.isEmpty()) {
                 val reviewStart = System.nanoTime() + 10_000_000_000L
                 val original = async { branch(query) }
-                val translated = async { Translation.translated(query)?.let { branch(it) } }
+                val translated = async {
+                    companion.await()?.takeIf { page <= (history.aliasEnds[it] ?: Int.MAX_VALUE) }
+                        ?.let { RequestLimits.optional(6500) { branch(it) } }
+                }
                 val originalFirst = select {
                     original.onAwait { true }
                     translated.onAwait { false }
@@ -511,6 +502,9 @@ class ReliableProvider(
                     // Keep enough of the request deadline to validate the results already received.
                     withTimeoutOrNull(remainingMillis(reviewStart)) { other.await() }.also { other.cancel() }
                 } else other.await()
+                listOfNotNull(if (originalFirst) second else first).forEach { batch ->
+                    if (batch.response?.hasNext == false) history.aliasEnds[batch.term] = page
+                }
                 if (originalFirst) listOfNotNull(first, second) else listOfNotNull(second, first)
             } else {
                 val terms = listOf(query) + forms.filterNot { it.equals(Metadata.clean(query), ignoreCase = true) }
@@ -554,14 +548,12 @@ class ReliableProvider(
     }
 
     private suspend fun taxonomyResults(
-        query: String, page: Int, history: SearchHistory, aliases: Set<String>,
+        terms: Set<String>, page: Int, history: SearchHistory, aliases: Set<String>,
+        redirected: List<Section> = emptyList(),
     ): List<SearchResponseList> = coroutineScope {
-        // This provider searches its catalogue itself and requires each title to match.
-        if (providerId == "BdsmPorn") return@coroutineScope emptyList()
-        val terms = aliases.ifEmpty { TaxonomySearch.terms(query) }
         val policy = source as? SearchPolicy
-        if (terms.isEmpty() || (aliases.isEmpty() && (policy?.includeTaxonomyResults == false ||
-            source is NoodlePosterSource && policy?.translateQueries == false))) {
+        if (terms.isEmpty() || (redirected.isEmpty() && history.taxonomy.isNullOrEmpty() && aliases.isEmpty() &&
+            (policy?.includeTaxonomyResults == false || source is NoodlePosterSource && policy?.translateQueries == false))) {
             return@coroutineScope emptyList()
         }
         val native = source as? RussianProvider
@@ -581,21 +573,25 @@ class ReliableProvider(
             }
 
         fun sectionKey(section: Section): String =
-            if (aliases.isEmpty()) TaxonomySearch.kind(section.path) ?: "category"
-            else absolute(mainUrl, section.path)?.trimEnd('/') ?: section.path
+            absolute(mainUrl, section.path)?.substringBefore('#')?.trimEnd('/') ?: section.path
 
         val saved = history.taxonomy
-        val tasks = if (saved != null) pending(saved) else {
+        val tasks = if (redirected.isNotEmpty()) {
+            val known = saved.orEmpty().mapTo(mutableSetOf(), ::sectionKey)
+            val extra = redirected.filter { known.add(sectionKey(it)) }
+            history.taxonomy = saved.orEmpty() + extra
+            pending(extra)
+        } else if (saved != null) pending(saved) else {
             val declared = (native?.spec?.searchSections.orEmpty() + source.mainPage.map { Section(it.name, it.data) })
                 .filter {
                     TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) &&
                         (TaxonomySearch.kind(it.path) != null || source is NoodlePosterSource && !it.path.startsWith('/') ||
-                            aliases.isNotEmpty() && native != null && it.path.trim('/').isNotEmpty() &&
-                            Translation.searchAliases(it.path.trim('/')).any(terms::contains))
+                            aliases.isNotEmpty() && native != null &&
+                            TaxonomySearch.matchesPath(it.path, terms, expandGenre = true))
                 }.distinctBy(::sectionKey)
             val declaredTasks = pending(declared)
             val linked = native?.let {
-                RequestLimits.optional(if (aliases.isNotEmpty()) 3000 else 1100) {
+                RequestLimits.optional(if (aliases.isNotEmpty()) 3000 else 2200) {
                     it.taxonomyLinks(terms, allMatches = aliases.isNotEmpty())
                 }
             }.orEmpty()
@@ -614,21 +610,36 @@ class ReliableProvider(
     private suspend fun combinedSearch(
         query: String, page: Int, history: SearchHistory, onListing: (SearchResponseList, Boolean) -> Unit,
     ): SearchResponseList = coroutineScope {
-        val aliases = if (lang in listOf("ru", "en")) {
-            Translation.searchAliases(query)
-        } else emptySet()
+        val bilingual = lang in listOf("ru", "en")
+        val aliases = if (bilingual) Translation.searchAliases(query) else emptySet()
+        val policy = source as? SearchPolicy
+        val russianOnly = policy?.russianTitlesOnly == true
+        val translates = bilingual && policy?.translateQueries != false &&
+            (source as? AdaptedProvider)?.translateQueries != false &&
+            !(russianOnly && Translation.target(query) == "en")
+        val forms = aliases.ifEmpty { if (translates) Translation.searchForms(query, providerId) else emptySet() }
+            .filterNot { russianOnly && Translation.target(it) == "ru" }
+        val companion = async { if (translates && forms.isEmpty()) Translation.translated(query) else null }
         val matches = async {
             try {
-                Result.success(upstreamSearch(query, page, history, aliases, onListing))
+                Result.success(upstreamSearch(query, page, history, forms, companion, onListing))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
-        val taxonomy = async { taxonomyResults(query, page, history, aliases) }
+        val terms = async {
+            (listOfNotNull(query, companion.await()) + forms).flatMap(TaxonomySearch::terms).toSet()
+        }
+        val taxonomy = async { taxonomyResults(terms.await(), page, history, aliases) }
         val search = matches.await()
-        val feeds = taxonomy.await()
+        val feeds = taxonomy.await().toMutableList()
+        if (page == 1 && source is RussianProvider) {
+            val redirected = (listOfNotNull(query, companion.await()) + forms)
+                .mapNotNull(source::redirectedTaxonomy)
+            if (redirected.isNotEmpty()) feeds += taxonomyResults(terms.await(), page, history, aliases, redirected)
+        }
         val original = if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
         newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })
     }

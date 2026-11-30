@@ -35,6 +35,9 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         val fingerprints = mutableSetOf<Set<String>>()
         var next: PageRequest? = null
     }
+    private val redirects = Collections.synchronizedMap(BoundedMap<String, Section>(48))
+    internal fun redirectedTaxonomy(query: String): Section? = redirects[Metadata.clean(query)]
+
     private data class SearchPage(val cards: List<VideoCard>, val next: PageRequest?)
 
     protected open suspend fun page(request: PageRequest): Document {
@@ -90,11 +93,10 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     internal suspend fun taxonomyLinks(terms: Set<String>, allMatches: Boolean = false): List<Section> {
         val root = page(PageRequest(mainUrl.trimEnd('/') + "/"))
         val links = TaxonomySearch.links(root, terms, expandGenre = allMatches)
-        if (!allMatches && links.any { TaxonomySearch.kind(it.path) == "tag" }) return links
         val published = coroutineScope {
-            TaxonomySearch.directories(root, includeCategories = allMatches).map { directory ->
+            TaxonomySearch.directories(root, includeCategories = true).map { directory ->
                 async {
-                    RequestLimits.optional(if (allMatches) 1800 else 650) {
+                    RequestLimits.optional(if (allMatches) 1800 else 1250) {
                         TaxonomySearch.links(page(PageRequest(directory)), terms, expandGenre = allMatches)
                     }.orEmpty()
                 }
@@ -117,7 +119,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
             for (number in (state.pages.size + 1)..page) {
                 val route = if (number == 1) taxonomyUrl?.let { PageRequest(it) } ?: searchRequest(term) else state.next
                 if (route == null) return@withLock newSearchResponseList(emptyList(), false)
-                val result = fetchSearchPage(route, taxonomyUrl != null)
+                val result = fetchSearchPage(route, taxonomyUrl != null, term.takeIf { number == 1 && taxonomyUrl == null })
                 val fingerprint = result.cards.flatMap { Metadata.catalogueKeys(spec.id, it.url) }.toSet()
                 val repeats = fingerprint.isNotEmpty() && !state.fingerprints.add(fingerprint)
                 state.next = result.next.takeUnless { repeats }
@@ -144,10 +146,27 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     protected open fun nextSearchPage(document: Document, results: Element, route: PageRequest): PageRequest? =
         Pagination.next(results, route)
 
-    private suspend fun fetchSearchPage(route: PageRequest, taxonomy: Boolean = false): SearchPage {
+    private suspend fun fetchSearchPage(route: PageRequest, taxonomy: Boolean = false, term: String? = null): SearchPage {
         val document = page(route.copy(allowNotFound = true))
-        if (Metadata.emptySearch(document, route) || (!taxonomy && !isSearchResult(document, route)) ||
-            (taxonomy && URI(document.baseUri()).path.orEmpty().trim('/').isEmpty())
+        val actual = URI(document.baseUri())
+        if (!taxonomy && term != null) {
+            redirects.remove(term)
+            val requested = URI(route.url)
+            val path = actual.path.orEmpty()
+            val aliases = Translation.searchAliases(term)
+            val terms = (listOf(term) + aliases).flatMap(TaxonomySearch::terms).toSet()
+            if (requested.host?.removePrefix("www.") == actual.host?.removePrefix("www.") &&
+                path.trimEnd('/') != requested.path.orEmpty().trimEnd('/') &&
+                TaxonomySearch.matchesPath(path, terms, expandGenre = aliases.isNotEmpty()) &&
+                document.selectFirst(spec.cards) != null
+            ) {
+                redirects[term] = Section(term, document.baseUri())
+                return SearchPage(emptyList(), null)
+            }
+        }
+        if (Metadata.emptySearch(document, route) ||
+            (taxonomy && actual.path.orEmpty().trim('/').isEmpty()) ||
+            (!taxonomy && !isSearchResult(document, route))
         ) return SearchPage(emptyList(), null)
         val results = if (!taxonomy && spec.searchContainer.isNotBlank()) {
             document.selectFirst(spec.searchContainer) ?: return SearchPage(emptyList(), null)

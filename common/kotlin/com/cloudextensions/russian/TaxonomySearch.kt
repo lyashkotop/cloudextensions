@@ -1,6 +1,7 @@
 package com.cloudextensions.russian
 
 import java.net.URI
+import java.util.Locale
 import org.jsoup.nodes.Document
 
 internal object TaxonomySearch {
@@ -8,18 +9,30 @@ internal object TaxonomySearch {
     private val count = Regex("""\s+(?:\(\d[\d ,.]*\)|\d[\d ,.]*[kKmM]?)(?:\s+(?:videos?|видео))?$""", RegexOption.IGNORE_CASE)
     private val leadingCount = Regex("""^\d[\d,.]*[kKmM]?\s+""")
     private val taxonomyPath = Regex("""/(t|tags?|categor(?:y|ies)|c|cat|free_porn|genres?)/([^/]+)""", RegexOption.IGNORE_CASE)
+    private fun normalized(value: String): String =
+        Metadata.clean(value.replace('_', ' ').replace('-', ' ')).lowercase(Locale.ROOT)
+
     fun terms(query: String): Set<String> {
-        val label = Metadata.clean(query).lowercase()
-        return if (word.matches(label)) setOf(label) else emptySet()
+        val label = normalized(query)
+        val words = label.split(' ')
+        return if (words.size in 1..3 && words.all(word::matches)) setOf(label) else emptySet()
     }
 
     fun matches(label: String, terms: Set<String>, expandGenre: Boolean = false): Boolean {
-        val normalized = leadingCount.replace(count.replace(Metadata.clean(label), ""), "").lowercase()
-        if (normalized in terms) return true
+        val cleaned = normalized(leadingCount.replace(count.replace(Metadata.clean(label), ""), ""))
+        if (cleaned in terms) return true
         if (!expandGenre) return false
-        return normalized.split(',', '/', '·').any { part ->
-            Translation.searchAliases(part).any(terms::contains)
+        return cleaned.split(',', '/', '·').any { part ->
+            Translation.searchAliases(part).flatMap(::terms).any(terms::contains)
         }
+    }
+
+    fun matchesPath(path: String, terms: Set<String>, expandGenre: Boolean = false): Boolean {
+        val location = runCatching { URI(path).path }.getOrNull() ?: path
+        val slug = taxonomyPath.find(location)?.groupValues?.get(2)
+            ?: location.trim('/').takeIf { '/' !in it }
+            ?: return false
+        return matches(slug, terms, expandGenre)
     }
 
     fun kind(url: String): String? {
@@ -37,12 +50,9 @@ internal object TaxonomySearch {
             val uri = URI(url)
             if (uri.host.orEmpty().removePrefix("www.") != host) return@mapNotNull null
             val path = uri.path.orEmpty()
-            val taxonomy = taxonomyPath.find(path)
-            val bare = path.trim('/').takeIf { '/' !in it }
-            val slug = taxonomy?.groupValues?.get(2) ?: bare
-            val genrePath = expandGenre && slug != null && Translation.searchAliases(slug).any(terms::contains)
-            if (taxonomy == null && !genrePath) return@mapNotNull null
-            if (!genrePath && !matches(name, terms, expandGenre) && !matches(link.attr("title"), terms, expandGenre)) return@mapNotNull null
+            val pathMatches = matchesPath(path, terms, expandGenre)
+            if (kind(path) == null && !(expandGenre && pathMatches)) return@mapNotNull null
+            if (!pathMatches && !matches(name, terms, expandGenre) && !matches(link.attr("title"), terms, expandGenre)) return@mapNotNull null
             Section(name, url)
         }
     }

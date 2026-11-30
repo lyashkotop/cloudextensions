@@ -273,6 +273,13 @@ fun main(args:Array<String>) {
     verify(Translation.parseCompact("[\"old park\"]","en")=="old park","Chrome explicit source response")
     verify(Translation.parseCompact("{\"error\":\"rate limited\"}","en")==null,"translation errors never become a search term")
     verify(Translation.parseCompact("[[\"young woman\",\"en\"]]","ru")==null,"wrong language response is rejected")
+    val wikidata = """{"search":[
+        {"match":{"language":"ru","text":"медсестра-учёный"},"display":{"label":{"language":"en","value":"nurse scientist"}}},
+        {"match":{"language":"ru","text":"медсестра"},"display":{"label":{"language":"en","value":"nurse"}}}
+    ]}"""
+    verify(Translation.parseWikidata(wikidata, "медсестра", "ru", "en") == "nurse" &&
+        Translation.parseWikidata(wikidata, "мед", "ru", "en") == null,
+        "Wikidata uses an exact match in the input language and a label in the target language")
     val spec=SiteSpec("Test","Test","https://example.org",".card","a[href]",".title",listOf(Section("Latest","/")))
     val listing=Jsoup.parse("""<div class=card><a href='/video/1/' title='A complete original title'><img src='data:image/gif;base64,x' data-original='/poster.jpg'><span class=title>A complete…</span></a><span class=duration>02:03</span></div><div class=card><a href='/video/1/' title='duplicate'>duplicate</a></div><div class=card><a href='/video/2/' title='gay'>blocked</a></div>""","https://example.org/")
     val cards=Metadata.cards(listing,spec)
