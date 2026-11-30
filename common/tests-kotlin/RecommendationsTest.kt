@@ -11,6 +11,7 @@ import kotlinx.coroutines.withTimeout
 
 internal fun testRecommendations() = runBlocking {
     val base = "https://recommendations.example"
+    val related = (1..30).map { "related-$it" }
     val provider = object : MainAPI() {
         override var mainUrl = base
         override suspend fun load(url: String): LoadResponse {
@@ -18,9 +19,10 @@ internal fun testRecommendations() = runBlocking {
             if (id == "slow") delay(3_000)
             return newMovieLoadResponse("Sample clip", url, TvType.NSFW, url) {
                 when (id) {
-                    "open" -> recommendations = listOf("good", "blocked", "description", "slow", "good", "open").map {
-                        newMovieSearchResponse("Related clip", "$base/$it", TvType.NSFW)
-                    }
+                    "open" -> recommendations =
+                        (listOf("good", "blocked", "description", "slow", "good", "open") + related).map {
+                            newMovieSearchResponse("Related clip", "$base/$it", TvType.NSFW)
+                        }
                     "blocked" -> tags = listOf("asmr")
                     "description" -> plot = "Tagged hentai in the description."
                 }
@@ -29,7 +31,9 @@ internal fun testRecommendations() = runBlocking {
     }
     val api = ReliableProvider(provider)
     repeat(2) {
-        check(api.load("$base/open").recommendations.orEmpty().map { it.url } == listOf("$base/good"))
+        val card = withTimeout(2_000) { api.load("$base/open") }
+        val expected = (listOf("good", "slow") + related).map { "$base/$it" }
+        check(card.recommendations.orEmpty().map { it.url } == expected)
     }
 
     val listedPoster = "$base/poster.jpg"

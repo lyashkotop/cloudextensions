@@ -831,7 +831,7 @@ class ReliableProvider(
     }
     private val cardBatch = Semaphore(1)
     private data class CardKey(val url: String, val filtered: Boolean)
-    private data class OpenedCard(val time: Long, val detail: MovieLoadResponse, val pending: List<SearchResponse>)
+    private data class OpenedCard(val time: Long, val detail: MovieLoadResponse)
     private val opened = java.util.Collections.synchronizedMap(BoundedMap<CardKey, OpenedCard>(12))
     private val preparing = ConcurrentHashMap<CardKey, CompletableDeferred<Unit>>()
 
@@ -839,12 +839,11 @@ class ReliableProvider(
         card.copy(trailers = card.trailers.toMutableList(), syncData = card.syncData.toMutableMap())
 
     private fun cachedCard(key: CardKey): MovieLoadResponse? {
-        val (time, card, pending) = opened[key] ?: return null
+        val (time, card) = opened[key] ?: return null
         if (System.nanoTime() - time > 20_000_000_000L || !isListable(key.url) ||
             !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)) return null
         return snapshot(card).also { fresh ->
-            val newlyVerified = pending.filter { savedReview(it.url)?.allowed == true }
-            fresh.recommendations = distinctListings(card.recommendations.orEmpty() + newlyVerified).filter {
+            fresh.recommendations = card.recommendations.orEmpty().filter {
                 isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
             }
         }
@@ -939,9 +938,8 @@ class ReliableProvider(
                 val candidates = visible.filter { savedReview(it.url) == null }.take(10)
                 val verified = withContext(Network.CacheDetail) { reviewedCards(candidates, deadline) }.associateBy(::searchKey)
                 pending = candidates.filter { savedReview(it.url) == null }
-                visible.mapNotNull { card ->
-                    verified[searchKey(card)] ?: card.takeIf { savedReview(it.url)?.allowed == true }
-                }
+                // A slow or deferred detail check must not truncate the source's list.
+                visible.filter { isListable(it.url) }.map { card -> verified[searchKey(card)] ?: card }
             }
             if (source is PosterSource) checked.filterIsInstance<MovieSearchResponse>()
                 .filter { it.posterUrl.isNullOrBlank() }.take(3).forEach(::queuePoster)
@@ -981,10 +979,10 @@ class ReliableProvider(
             if (result is MovieLoadResponse) ImagePrefetch.warm(result.posterUrl, result.posterHeaders.orEmpty())
         }
         result.tags = tags.mapNotNull(Metadata::tag).distinctBy { it.lowercase() }
-        val (verified, pending) = recommendations.await()
-        result.recommendations = verified
+        val (visible, pending) = recommendations.await()
+        result.recommendations = visible
         if (result is MovieLoadResponse && key.filtered == ContentPolicy.enabled) {
-            opened[key] = OpenedCard(System.nanoTime(), snapshot(result), pending)
+            opened[key] = OpenedCard(System.nanoTime(), snapshot(result))
         }
         prefetchRecommendations(pending)
         ImagePrefetch.warm(result.recommendations.orEmpty())

@@ -99,7 +99,6 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
    }.awaitAll().flatten()
    matches.distinctBy { Metadata.catalogueKey(spec.id, it.url) }
     .filterNot { Metadata.catalogueKey(spec.id, it.url) in current }
-    .take(24)
   }
  override suspend fun loadLinks(data:String,isCasting:Boolean,subtitleCallback:(SubtitleFile)->Unit,callback:(ExtractorLink)->Unit):Boolean {
   val request = russian(canonicalPartnerRequest(PageRequest(data)))

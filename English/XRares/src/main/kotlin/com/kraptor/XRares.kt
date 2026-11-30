@@ -137,7 +137,7 @@ class XRares : MainAPI() {
             .filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(3).toList()
             .map { tag -> async { RequestLimits.optional(2200) { search(tag, 1).items }.orEmpty() } }
             .awaitAll().flatten()
-        eligible(visible + matches).take(9)
+        eligible(visible + matches)
     }
 
     private fun videoId(url: String): String {
