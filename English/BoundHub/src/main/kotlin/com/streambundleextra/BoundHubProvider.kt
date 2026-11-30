@@ -15,7 +15,6 @@ class BoundHubProvider: RussianProvider(SiteSpec(
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())
-    override val includeTaxonomyResults = false
 
     override fun readMetadata(document: Document): VideoDetail {
         val detail = super.readMetadata(document)

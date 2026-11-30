@@ -47,7 +47,6 @@ class PornoRussiaProvider : RussianProvider(
         ),
     ),
 ) {
-    override val includeTaxonomyResults = false
     override val requiresListingReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =

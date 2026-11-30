@@ -551,11 +551,7 @@ class ReliableProvider(
         terms: Set<String>, page: Int, history: SearchHistory, aliases: Set<String>,
         onListing: (SearchResponseList, Boolean) -> Unit, redirected: List<Section> = emptyList(),
     ): List<SearchResponseList> = coroutineScope {
-        val policy = source as? SearchPolicy
-        if (terms.isEmpty() || (redirected.isEmpty() && history.taxonomy.isNullOrEmpty() && aliases.isEmpty() &&
-            (policy?.includeTaxonomyResults == false || source is NoodlePosterSource && policy?.translateQueries == false))) {
-            return@coroutineScope emptyList()
-        }
+        if (terms.isEmpty()) return@coroutineScope emptyList()
         val native = source as? RussianProvider
         fun pending(sections: List<Section>) =
             sections.filter { page <= (history.taxonomyEnds[it.path] ?: Int.MAX_VALUE) }.map { section ->
@@ -584,13 +580,15 @@ class ReliableProvider(
             history.taxonomy = saved.orEmpty() + extra
             pending(extra)
         } else if (saved != null) pending(saved) else {
-            val declared = (native?.spec?.searchSections.orEmpty() + source.mainPage.map { Section(it.name, it.data) })
-                .filter {
-                    TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) &&
-                        (TaxonomySearch.kind(it.path) != null || source is NoodlePosterSource && !it.path.startsWith('/') ||
-                            aliases.isNotEmpty() && native != null &&
-                            TaxonomySearch.matchesPath(it.path, terms, expandGenre = true))
-                }.distinctBy(::sectionKey)
+            val explicit = native?.spec?.searchSections.orEmpty()
+            val eligibleHome = source.mainPage.map { Section(it.name, it.data) }.filter {
+                TaxonomySearch.kind(it.path) != null || source is NoodlePosterSource && !it.path.startsWith('/') ||
+                    aliases.isNotEmpty() && native != null &&
+                    TaxonomySearch.matchesPath(it.path, terms, expandGenre = true)
+            }
+            val declared = (explicit + eligibleHome)
+                .filter { TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) }
+                .distinctBy(::sectionKey)
             val declaredTasks = pending(declared)
             val linked = native?.let {
                 RequestLimits.optional(if (aliases.isNotEmpty()) 3000 else 2200) {

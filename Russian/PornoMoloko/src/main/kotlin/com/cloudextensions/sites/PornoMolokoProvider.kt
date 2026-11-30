@@ -43,7 +43,6 @@ class PornoMolokoProvider : RussianProvider(
     ),
 ) {
     override val russianTitlesOnly = true
-    override val includeTaxonomyResults = false
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search.php").addQueryParameter("poisk", term).build().toString())

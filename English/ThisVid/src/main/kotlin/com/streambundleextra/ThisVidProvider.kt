@@ -24,7 +24,6 @@ class ThisVidProvider: RussianProvider(SiteSpec(
 )) {
     override var lang = "en"
     override val requiresListingReview = true
-    override val includeTaxonomyResults = false
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())

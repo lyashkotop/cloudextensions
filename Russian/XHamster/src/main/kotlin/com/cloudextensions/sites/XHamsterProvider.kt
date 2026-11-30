@@ -25,7 +25,6 @@ class XHamsterProvider : RussianProvider(
     ),
 ) {
     override val requiresListingReview = true
-    override val includeTaxonomyResults = false
 
     private val catalogueAgent =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
