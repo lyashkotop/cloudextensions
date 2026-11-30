@@ -164,10 +164,16 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
                 return SearchPage(emptyList(), null)
             }
         }
-        if (Metadata.emptySearch(document, route) ||
-            (taxonomy && actual.path.orEmpty().trim('/').isEmpty()) ||
-            (!taxonomy && !isSearchResult(document, route))
-        ) return SearchPage(emptyList(), null)
+        if (taxonomy) {
+            val path = actual.path.orEmpty().trim('/')
+            val requested = URI(route.url).path.orEmpty().trim('/')
+            val fallback = path.substringAfterLast('/') in setOf("popular", "trending", "latest", "new")
+            if (document.attr("data-response-code") in setOf("404", "410") ||
+                path.isEmpty() || fallback && path != requested
+            ) return SearchPage(emptyList(), null)
+        } else if (Metadata.emptySearch(document, route) || !isSearchResult(document, route)) {
+            return SearchPage(emptyList(), null)
+        }
         val results = if (!taxonomy && spec.searchContainer.isNotBlank()) {
             document.selectFirst(spec.searchContainer) ?: return SearchPage(emptyList(), null)
         } else {

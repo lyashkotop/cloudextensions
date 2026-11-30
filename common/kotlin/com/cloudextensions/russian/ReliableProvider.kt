@@ -47,6 +47,7 @@ private val slowFirstPageSources = setOf(
 )
 private const val FIRST_PAGE_TARGET_MS = 3_000L
 private const val FIRST_PAGE_MERGE_MS = 1_700L
+private const val TAXONOMY_PAGE_TIMEOUT_MS = 4_500L
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 private const val HOME_LOOKAHEAD_MS = 600L
@@ -551,13 +552,14 @@ class ReliableProvider(
     private suspend fun taxonomyResults(
         terms: Set<String>, page: Int, history: SearchHistory, aliases: Set<String>,
         onListing: (SearchResponseList, Boolean) -> Unit, redirected: List<Section> = emptyList(),
+        discoverMore: Boolean = false,
     ): List<SearchResponseList> = coroutineScope {
         if (terms.isEmpty()) return@coroutineScope emptyList()
         val native = source as? RussianProvider
         fun pending(sections: List<Section>) =
             sections.filter { page <= (history.taxonomyEnds[it.path] ?: Int.MAX_VALUE) }.map { section ->
                 async {
-                    val response = RequestLimits.optional(if (aliases.isNotEmpty()) 4500 else 1800) {
+                    val response = RequestLimits.optional(TAXONOMY_PAGE_TIMEOUT_MS) {
                         if (native != null) native.taxonomySearch(section, page)
                         else {
                             (source as? NoodlePosterSource)?.searchCategoryPage(section.path, page)
@@ -580,25 +582,24 @@ class ReliableProvider(
             val extra = redirected.filter { known.add(sectionKey(it)) }
             history.taxonomy = saved.orEmpty() + extra
             pending(extra)
-        } else if (saved != null) pending(saved) else {
+        } else if (saved != null && !discoverMore) pending(saved) else {
             val explicit = native?.spec?.searchSections.orEmpty()
             val eligibleHome = source.mainPage.map { Section(it.name, it.data) }.filter {
                 TaxonomySearch.kind(it.path) != null || source is NoodlePosterSource && !it.path.startsWith('/') ||
                     aliases.isNotEmpty() && native != null &&
                     TaxonomySearch.matchesPath(it.path, terms, expandGenre = true)
             }
+            val used = saved.orEmpty().mapTo(mutableSetOf(), ::sectionKey)
             val declared = (explicit + eligibleHome)
-                .filter { TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) }
-                .distinctBy(::sectionKey)
+                .filter { TaxonomySearch.matches(it.name, terms, expandGenre = aliases.isNotEmpty()) && used.add(sectionKey(it)) }
             val declaredTasks = pending(declared)
             val linked = native?.let {
                 RequestLimits.optional(if (aliases.isNotEmpty()) 3000 else 2200) {
                     it.taxonomyLinks(terms, allMatches = aliases.isNotEmpty())
                 }
             }.orEmpty()
-            val used = declared.mapTo(mutableSetOf(), ::sectionKey)
             val discovered = linked.filter { used.add(sectionKey(it)) }
-            history.taxonomy = declared + discovered
+            history.taxonomy = saved.orEmpty() + declared + discovered
             declaredTasks + pending(discovered)
         }
         val replies = tasks.awaitAll()
@@ -630,16 +631,20 @@ class ReliableProvider(
                 Result.failure(e)
             }
         }
-        val terms = async {
-            (listOfNotNull(query, companion.await()) + forms).flatMap(TaxonomySearch::terms).toSet()
-        }
-        val taxonomy = async { taxonomyResults(terms.await(), page, history, aliases, onListing) }
+        val originalTerms = (listOf(query) + forms).flatMap(TaxonomySearch::terms).toSet()
+        val taxonomy = async { taxonomyResults(originalTerms, page, history, aliases, onListing) }
         val search = matches.await()
         val feeds = taxonomy.await().toMutableList()
+        val translated = companion.await()
+        val translatedTerms = translated?.let(TaxonomySearch::terms).orEmpty() - originalTerms
+        if (page == 1 && translatedTerms.isNotEmpty()) {
+            feeds += taxonomyResults(translatedTerms, page, history, aliases, onListing, discoverMore = true)
+        }
         if (page == 1 && source is RussianProvider) {
-            val redirected = (listOfNotNull(query, companion.await()) + forms)
-                .mapNotNull(source::redirectedTaxonomy)
-            if (redirected.isNotEmpty()) feeds += taxonomyResults(terms.await(), page, history, aliases, onListing, redirected)
+            val redirected = (listOfNotNull(query, translated) + forms).mapNotNull(source::redirectedTaxonomy)
+            if (redirected.isNotEmpty()) {
+                feeds += taxonomyResults(originalTerms + translatedTerms, page, history, aliases, onListing, redirected)
+            }
         }
         val original = if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
         newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })

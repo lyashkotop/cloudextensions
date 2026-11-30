@@ -166,3 +166,31 @@ internal fun testSearchPaging() {
         poster.delete()
     }
 }
+
+internal fun testCategoryWithoutSearchResults() = runBlocking {
+    val origin = "https://taxonomy.example"
+    val provider = object : RussianProvider(SiteSpec(
+        id = "TaxonomyFixture", title = "Catalogue", origin = origin,
+        cards = ".clip", link = "a[href]", titleSelector = "a",
+        sections = emptyList(), searchSections = listOf(Section("Парень", "/people/")),
+    )) {
+        override suspend fun searchRequest(term: String) = PageRequest("$origin/search/")
+        override suspend fun page(request: PageRequest): org.jsoup.nodes.Document {
+            val document = when (request.url) {
+                "$origin/people/" -> {
+                    delay(2_000)
+                    """<aside hidden class="message">No results found</aside><div class="clip"><a href="/video/32/">Related clip</a></div>"""
+                }
+                "$origin/video/32/" -> "<h1>Related clip</h1>"
+                else -> ""
+            }
+            return org.jsoup.Jsoup.parse(document, request.url).apply {
+                if (request.url.endsWith("/search/")) attr("data-response-code", "404")
+            }
+        }
+    }
+    val api = ReliableProvider(provider)
+    check(api.search("парень", 1).items.single().url == "$origin/video/32/")
+    val missing = api.search("unmatched000", 1)
+    check(missing.items.isEmpty() && !missing.hasNext)
+}
