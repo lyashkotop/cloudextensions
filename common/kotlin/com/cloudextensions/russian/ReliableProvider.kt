@@ -50,6 +50,7 @@ private const val FIRST_PAGE_MERGE_MS = 1_700L
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 private const val HOME_LOOKAHEAD_MS = 600L
+private const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
 private val cardPrefetchSlots = Semaphore(2)
 
@@ -932,7 +933,7 @@ class ReliableProvider(
         val recommendations = async {
             val current = Metadata.catalogueKeys(providerId, url)
             val visible = distinctListings(cards(initialRecommendations, expandTitles = false, warmPosters = false)
-                .filterNot { listingKeys(it).any(current::contains) })
+                .filterNot { listingKeys(it).any(current::contains) }).take(RECOMMENDATION_LIMIT)
             var pending = emptyList<SearchResponse>()
             val checked = if (!ContentPolicy.enabled) visible else {
                 val budget = if (providerId == "XRares") 1600L else RECOMMENDATION_REVIEW_MS

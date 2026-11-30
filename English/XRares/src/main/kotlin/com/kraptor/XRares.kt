@@ -132,7 +132,7 @@ class XRares : MainAPI() {
             videoId(it.url) != current && ContentPolicy.accepts(it.name)
         }.distinctBy { videoId(it.url) }
         val visible = eligible(related)
-        if (visible.size >= 9) return@coroutineScope visible
+        if (visible.isNotEmpty()) return@coroutineScope visible
         val matches = tags.asSequence().map(Metadata::clean).filter(String::isNotBlank)
             .filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(3).toList()
             .map { tag -> async { RequestLimits.optional(2200) { search(tag, 1).items }.orEmpty() } }

@@ -32,7 +32,7 @@ internal fun testRecommendations() = runBlocking {
     val api = ReliableProvider(provider)
     repeat(2) {
         val card = withTimeout(2_000) { api.load("$base/open") }
-        val expected = (listOf("good", "slow") + related).map { "$base/$it" }
+        val expected = (listOf("good", "slow") + related.take(8)).map { "$base/$it" }
         check(card.recommendations.orEmpty().map { it.url } == expected)
     }
 

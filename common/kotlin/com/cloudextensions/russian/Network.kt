@@ -5,7 +5,6 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import java.io.IOException
 import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -23,7 +22,6 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -34,14 +32,6 @@ import org.jsoup.nodes.Document
 
 object Network {
     private val cloudflare by lazy { CloudflareKiller() }
-    private val csrfCookies = Collections.synchronizedMap(WeakHashMap<Document, Cookie>())
-
-    fun csrfCookie(document: Document): String? {
-        val url = document.baseUri().toHttpUrlOrNull() ?: return null
-        val cookie = csrfCookies[document] ?: app.baseClient.cookieJar.loadForRequest(url).firstOrNull { it.name == "csrftoken" }
-        return cookie?.takeIf { it.matches(url) && it.expiresAt > System.currentTimeMillis() }
-            ?.let { "${it.name}=${it.value}" }
-    }
     private const val BDSMPORN_HOST = "ru.bdsm-porn.cc"
     private data class BrowserSession(val clearance: String, val userAgent: String)
     @Volatile private var bdsmPornSession: BrowserSession? = null
@@ -322,12 +312,6 @@ object Network {
             )
             if (envelope?.has("results_remaining") == true) {
                 page.attr("data-results-remaining", envelope.optInt("results_remaining").toString())
-            }
-            if (request.method == "GET" && response.request.url.encodedPath.startsWith("/watch/") &&
-                response.header("Set-Cookie") != null
-            ) {
-                Cookie.parseAll(response.request.url, response.headers).firstOrNull { it.name == "csrftoken" }
-                    ?.let { csrfCookies[page] = it }
             }
             page.attr("data-response-code", response.code.toString())
             page
