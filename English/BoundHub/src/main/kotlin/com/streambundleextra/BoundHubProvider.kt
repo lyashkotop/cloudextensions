@@ -7,9 +7,11 @@ import org.jsoup.nodes.Document
 class BoundHubProvider: RussianProvider(SiteSpec(
  id="BoundHub",title="BoundHub",origin="https://www.boundhub.com",cards=".list-videos .item",link="a[href]",titleSelector=".title",searchMode="get",
  sections=listOf(Section("Videos","/")),
- searchContainer="#list_videos_videos_list_search_result"
+ searchContainer="#list_videos_videos_list_search_result",
+ tagSelector=".block-details .info .item a[href*=/tags/]"
 )) {
     override var lang = "en"
+    override val requiresListingReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())

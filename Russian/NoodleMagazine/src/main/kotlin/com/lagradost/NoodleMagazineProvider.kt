@@ -240,7 +240,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         rememberNoodlePosters(url, page)
         if(detail.title.isBlank())throw ErrorLoadingException("Video title is missing")
         if(!ContentPolicy.accepts(detail.title,detail.tags))throw ErrorLoadingException("Video hidden by category filter")
-        var related=NoodleCatalogue.distinct(Metadata.cards(page,spec.copy(cards="div.item")).map(::response), url)
+        var related=relatedVideos(page, url)
         if(related.isEmpty())detail.tags.firstOrNull{ContentPolicy.accepts(it)}?.let{tag->
             try{related=NoodleCatalogue.distinct(RequestLimits.optional(950) { results(tag, 1) }.orEmpty(), url)}catch(e:CancellationException){throw e}catch(_:Exception){}
         }
@@ -249,6 +249,46 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             applyVideoDuration(detail.duration)
         }
     }
+    private suspend fun relatedVideos(document: Document, current: String): List<SearchResponse> {
+        val relatedSpec = spec.copy(cards = "div.item")
+        val initial = document.selectFirst("#list_videos") ?: document
+        var result = NoodleCatalogue.distinct(Metadata.cards(initial, relatedSpec).map(::response), current)
+        val address = document.baseUri().toHttpUrlOrNull()?.takeIf { it.isHttps && it.host in catalogueHosts }
+            ?: return result
+        val more = document.selectFirst("#list_videos + .more[data-action=related][data-query][data-page]")
+            ?: return result
+        val query = more.attr("data-query").takeIf(String::isNotBlank) ?: return result
+        val token = document.selectFirst("input[name=csrfmiddlewaretoken][value]")?.attr("value")
+            ?.takeIf(String::isNotBlank) ?: return result
+        var number = more.attr("data-page").toIntOrNull()?.takeIf { it > 0 } ?: return result
+        val cookie = Network.csrfCookie(document) ?: return result
+
+        RequestLimits.optional(2400) {
+            while (true) {
+                val request = PageRequest(address.toString(), data = mapOf(
+                    "action" to "related",
+                    "q" to query,
+                    "p" to number.toString(),
+                    "csrfmiddlewaretoken" to token,
+                ), headers = mapOf(
+                    "Referer" to address.toString(),
+                    "Origin" to "${address.scheme}://${address.host}",
+                    "Cookie" to "ui_lang=ru; $cookie",
+                    "Accept-Language" to Network.RUSSIAN_LANGUAGE,
+                ))
+                val page = Network.page(request, address.toString())
+                if (page.attr("data-response-code") != "200") break
+                val next = Metadata.cards(page, relatedSpec).map(::response)
+                if (next.isEmpty()) break
+                val merged = NoodleCatalogue.distinct(result + next, current)
+                if (merged.size == result.size) break
+                result = merged
+                number++
+            }
+        }
+        return result
+    }
+
     override suspend fun loadLinks(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
     ): Boolean = NoodlePlayback.links(name, document(PageRequest(data)), data, "", callback)

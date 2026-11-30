@@ -549,7 +549,7 @@ class ReliableProvider(
 
     private suspend fun taxonomyResults(
         terms: Set<String>, page: Int, history: SearchHistory, aliases: Set<String>,
-        redirected: List<Section> = emptyList(),
+        onListing: (SearchResponseList, Boolean) -> Unit, redirected: List<Section> = emptyList(),
     ): List<SearchResponseList> = coroutineScope {
         val policy = source as? SearchPolicy
         if (terms.isEmpty() || (redirected.isEmpty() && history.taxonomy.isNullOrEmpty() && aliases.isEmpty() &&
@@ -560,7 +560,7 @@ class ReliableProvider(
         fun pending(sections: List<Section>) =
             sections.filter { page <= (history.taxonomyEnds[it.path] ?: Int.MAX_VALUE) }.map { section ->
                 async {
-                    section to RequestLimits.optional(if (aliases.isNotEmpty()) 4500 else 1800) {
+                    val response = RequestLimits.optional(if (aliases.isNotEmpty()) 4500 else 1800) {
                         if (native != null) native.taxonomySearch(section, page)
                         else {
                             (source as? NoodlePosterSource)?.searchCategoryPage(section.path, page)
@@ -569,6 +569,8 @@ class ReliableProvider(
                                 }
                         }
                     }
+                    if (response != null) onListing(response, false)
+                    section to response
                 }
             }
 
@@ -632,13 +634,13 @@ class ReliableProvider(
         val terms = async {
             (listOfNotNull(query, companion.await()) + forms).flatMap(TaxonomySearch::terms).toSet()
         }
-        val taxonomy = async { taxonomyResults(terms.await(), page, history, aliases) }
+        val taxonomy = async { taxonomyResults(terms.await(), page, history, aliases, onListing) }
         val search = matches.await()
         val feeds = taxonomy.await().toMutableList()
         if (page == 1 && source is RussianProvider) {
             val redirected = (listOfNotNull(query, companion.await()) + forms)
                 .mapNotNull(source::redirectedTaxonomy)
-            if (redirected.isNotEmpty()) feeds += taxonomyResults(terms.await(), page, history, aliases, redirected)
+            if (redirected.isNotEmpty()) feeds += taxonomyResults(terms.await(), page, history, aliases, onListing, redirected)
         }
         val original = if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
         newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })
@@ -782,7 +784,9 @@ class ReliableProvider(
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
                 var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early, firstPage = page == 1)
-                if (checked.isEmpty() && fastDeadline < reviewDeadline) {
+                if ((checked.isEmpty() || providerId == "TubeBDSM" && checked.size < SEARCH_PAGE_MINIMUM) &&
+                    fastDeadline < reviewDeadline
+                ) {
                     useFastBudget = false
                     checked = prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
                 }
@@ -819,7 +823,7 @@ class ReliableProvider(
             val prepared = if (page == 1) SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
-            val response = newSearchResponseList(prepared, pending != null || canFetch)
+            val response = newSearchResponseList(prepared.filter { isListable(it.url) }, pending != null || canFetch)
             if (page == 1) {
                 history.reuseFirstUntil = if (prepared.size >= SEARCH_PAGE_MINIMUM && prepared.take(SEARCH_POSTER_COUNT).all { !it.posterUrl.isNullOrBlank() })
                     System.nanoTime() + 20_000_000_000L else 0L
