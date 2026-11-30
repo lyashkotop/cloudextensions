@@ -13,8 +13,6 @@ class ProstoPornoProvider: RussianProvider(SiteSpec(
         Section("Новинки","/"),
     )
 )) {
-    override val includeTaxonomyResults = false
-
     override fun isSearchResult(document: Document, route: PageRequest): Boolean =
         document.selectFirst(".search-result__page .headline > h1") != null &&
             document.selectFirst(".search-result__page .no_search_result") == null

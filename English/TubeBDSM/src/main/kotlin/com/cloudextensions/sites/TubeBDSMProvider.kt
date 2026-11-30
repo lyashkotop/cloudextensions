@@ -28,7 +28,10 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
  override fun isSearchResult(document: Document, route: PageRequest): Boolean {
   val actual = document.baseUri().toHttpUrlOrNull() ?: return false
   if (!actual.encodedPath.split('/').contains("search")) return false
-  val count = document.selectFirst("h1.content-header-title > span:last-child")?.text()
+  val heading = document.selectFirst("h1.content-header-title") ?: return false
+  val label = heading.selectFirst("span")?.text()
+  if (label.equals("Popular videos", ignoreCase = true) || label.equals("Популярные видео", ignoreCase = true)) return false
+  val count = heading.select("span").last()?.text()
   return count?.replace(Regex("[^0-9]"), "")?.toLongOrNull()?.let { it > 0 } == true
  }
  private fun russian(request: PageRequest) =
@@ -41,7 +44,11 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   return request.copy(url = target.newBuilder().scheme("https").host("faphouse.com").build().toString())
  }
  override suspend fun page(request:PageRequest):org.jsoup.nodes.Document {
-  val document=super.page(russian(canonicalPartnerRequest(request)))
+  val address = request.url.toHttpUrl()
+  val localized = if (address.host == mainUrl.toHttpUrl().host && "search" in address.pathSegments) {
+   request.copy(headers = request.headers + ("Accept-Language" to "en-US,en;q=0.9"))
+  } else russian(request)
+  val document=super.page(canonicalPartnerRequest(localized))
   return RequestLimits.optional(4500){AbxxxMetadata.enrich(document, includeRelated = false)} ?: document
  }
  private val interceptors=java.util.Collections.synchronizedMap(object:LinkedHashMap<String,Interceptor>(128,.75f,true){override fun removeEldestEntry(e:MutableMap.MutableEntry<String,Interceptor>?)=size>128})
