@@ -34,6 +34,7 @@ private const val SEARCH_PAGE_MINIMUM = 4
 private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
 private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
+private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -682,12 +683,18 @@ class ReliableProvider(
         FirstSearchBatch(checkNotNull(ready), complete = false)
     }
 
-    private suspend fun findSearchRecommendations(card: SearchResponse): List<SearchResponse> =
-        RequestLimits.optional(4_000L) {
-            val native = source as? RussianProvider
-            if (native == null) load(card.url).recommendations.orEmpty()
-            else withContext(Network.CacheDetail) { native.relatedForSearch(card.url) }
-        }.orEmpty()
+    private suspend fun findSearchRecommendations(card: SearchResponse): List<SearchResponse> {
+        cachedCard(CardKey(card.url, ContentPolicy.enabled))?.recommendations
+            ?.takeIf { it.isNotEmpty() }?.let { return it }
+        val native = source as? RussianProvider
+        if (native != null) {
+            val related = RequestLimits.optional(3_500L) {
+                withContext(Network.OpeningDetail + Network.CacheDetail) { native.relatedForSearch(card.url) }
+            }.orEmpty()
+            if (related.isNotEmpty()) return related
+        }
+        return RequestLimits.optional(2_000L) { load(card.url).recommendations.orEmpty() }.orEmpty()
+    }
 
     private fun sparseSearchRecommendations(matches: List<SearchResponse>, related: List<SearchResponse>): List<SearchResponse> {
         val matched = matches.flatMap(::listingKeys).toSet()
@@ -697,11 +704,14 @@ class ReliableProvider(
             .toList()
     }
 
-    override suspend fun search(query: String, page: Int): SearchResponseList = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
+    override suspend fun search(query: String, page: Int): SearchResponseList = RequestLimits.required(
+        "Поиск", LISTING_TIMEOUT_MS + if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
+    ) {
         val started = System.nanoTime()
         val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
         val firstPageTarget = started + FIRST_PAGE_TARGET_MS * 1_000_000L
         val sparseBDSM = page == 1 && providerId == "BdsmPorn"
+        val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * 1_000_000L
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources
         if (page < 1 || !ContentPolicy.accepts(query)) return@required newSearchResponseList(emptyList(), false)
@@ -853,7 +863,7 @@ class ReliableProvider(
                     val task = similarTasks.getValue(searchKey(card))
                     if (task.isCancelled) emptyList()
                     else if (task.isCompleted) task.await()
-                    else withTimeoutOrNull(remainingMillis(listingDeadline - 500_000_000L)) { task.await() }.orEmpty()
+                    else withTimeoutOrNull(remainingMillis(relatedDeadline - 500_000_000L)) { task.await() }.orEmpty()
                 }
                 sparseSearchRecommendations(matches, available)
             } else emptyList()

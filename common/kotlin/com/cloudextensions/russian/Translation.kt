@@ -43,6 +43,7 @@ object Translation {
         }
         return searchGroups.firstOrNull { canonical in it }.orEmpty()
     }
+    private val hurtSexNakedForms = setOf("голая", "naked", "nude")
     private val russianSlaveForms = setOf("русская рабыня", "russian slave", "russian slaves", "русские рабыни")
 
     internal val bdsmPornSlutForms = setOf("шлюха", "шлюхи", "slut", "whore")
@@ -51,6 +52,7 @@ object Translation {
 
     internal fun searchForms(query: String, providerId: String? = null): Set<String> {
         val term = Metadata.clean(query).lowercase(Locale.ROOT)
+        if (providerId == "HurtSex" && term in hurtSexNakedForms) return hurtSexNakedForms
         if (providerId == "BdsmPorn") {
             if (term == "русская") return setOf("russian")
             if (term in bdsmPornSlutForms) return bdsmPornSlutForms
