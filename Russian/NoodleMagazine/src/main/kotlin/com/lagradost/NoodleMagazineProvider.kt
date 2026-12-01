@@ -89,13 +89,22 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         else "$mainUrl/"
     }
 
-    private suspend fun document(request: PageRequest, home: Boolean = false): Document {
-        val localized = request.copy(headers = mapOf("Cookie" to "ui_lang=ru", "Accept-Language" to Network.RUSSIAN_LANGUAGE))
+    private suspend fun document(request: PageRequest, home: Boolean = false, language: String = "ru"): Document {
+        val accept = if (language == "en") "en-US,en;q=0.9" else Network.RUSSIAN_LANGUAGE
+        val localized = request.copy(headers = request.headers + mapOf("Cookie" to "ui_lang=$language", "Accept-Language" to accept))
         val referer = referer(request.url)
         return if (home) Network.cataloguePage(localized, referer) else Network.page(localized, referer)
     }
     private fun response(card:VideoCard):SearchResponse=newMovieSearchResponse(card.title,card.url,TvType.NSFW){posterUrl=card.poster;posterHeaders=Network.headers(referer(card.url))}
-    private suspend fun results(query:String,page:Int):List<SearchResponse>{val request=route(query,page);return Metadata.searchCards(document(request),spec,request).map(::response)}
+    private suspend fun results(query: String, page: Int): List<SearchResponse> {
+        val english = query.any { it in 'A'..'Z' || it in 'a'..'z' } && query.none { it in 'А'..'я' || it == 'Ё' || it == 'ё' }
+        val language = if (english) "en" else "ru"
+        val origin = if (!english && mainUrl == "https://tyler-brown.com") homeOrigin else mainUrl
+        val request = route(query, page, origin)
+        val result = RequestLimits.optional(5000) { document(request, language = language) }
+            ?: document(route(query, page, homeMirror), language = language)
+        return Metadata.searchCards(result, spec.copy(titleLanguage = language), request).map(::response)
+    }
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse {
         val section = mainPage.firstOrNull { it.data == request.data }
         if (page < 1 || section == null) return newHomePageResponse(emptyList(), false)

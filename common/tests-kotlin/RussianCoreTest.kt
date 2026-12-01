@@ -15,6 +15,21 @@ fun main(args:Array<String>) {
     testSmallSearchCache()
     testCategoryWithoutSearchResults()
     testRecommendations()
+    val partnerSpec = SiteSpec("TubeBDSM", "Aggregator", "https://example.org", ".card", "a", ".title", emptyList())
+    val partnerHtml = Jsoup.parse("""
+        <h1>Current video</h1><div id=extras><a rel=tag>Portraits</a></div>
+        <div id=singlePostSimilarVids><div class="item clip"><div class=thumb style="background-image:url('/cover.jpg')"></div>
+        <a class=clip-link title="Related video" href="/ru/related">Related video</a></div></div>
+    """, "https://anal.media/ru/current")
+    verify(AggregatorPages.detail(partnerHtml, partnerSpec).tags == listOf("Portraits") &&
+        AggregatorPages.related(partnerHtml, partnerSpec).single().poster == "https://anal.media/cover.jpg",
+        "TubeBDSM reads the partner's real tag and styled recommendation image")
+    val partnerJson = Jsoup.parse("""
+        <script>var video_related = [{"u":"/video.match/example","tf":"Related video","i":"https://example.org/cover.jpg"},
+        {"u":"https://other.example/video.ad/example","tf":"Advert"}];</script>
+    """, "https://www.xv-ru.com/video.current/example")
+    verify(AggregatorPages.related(partnerJson, partnerSpec).single().url == "https://www.xv-ru.com/video.match/example",
+        "TubeBDSM accepts the declared video recommendation and excludes other hosts")
     verify(!ContentPolicy.accepts("Example SCAT video") &&
         !ContentPolicy.accepts("Example video", listOf("scat")) &&
         ContentPolicy.accepts("Scattered clouds"), "scat matches a complete word in titles and tags")

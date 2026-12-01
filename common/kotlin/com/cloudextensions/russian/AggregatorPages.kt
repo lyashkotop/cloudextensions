@@ -2,8 +2,10 @@ package com.cloudextensions.russian
 
 import org.json.JSONObject
 import org.json.JSONArray
+import org.json.JSONTokener
 import org.jsoup.nodes.Document
 import java.net.URI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Fields explicitly attached to the current video, never unrelated JSON feed entries. */
 object AggregatorPages {
@@ -32,6 +34,7 @@ object AggregatorPages {
             "fapcat.com" -> ".block-details .item a[href*=/tags/], .block-details .item a[href*=/categories/]"
             "vrporn.com" -> ".list.mt2-6 a[href^=/tag/]"
             "lujuriax.com" -> ".xv-tags-box a"
+            "anal.media" -> "#extras a[rel=tag]"
             "youporn.com" -> ":is(#watch-container, .watch-container) .videoTags a.tm_carousel_tag:is([href^=/category/], [href^=/porntags/])"
             else -> ".VideoDetailArea .VideoQuickLinks a[href*=/category/], .VideoDetailArea .VideoQuickLinks a[href*=/tag/]"
         }
@@ -109,6 +112,12 @@ object AggregatorPages {
                 titleSelector = "a.video-title-text",
             ))
         }
+        if (result.isEmpty()) {
+            when (host?.removePrefix("www.")) {
+                "anal.media" -> result += analMediaRelated(page, spec)
+                "xv-ru.com", "xvideos.com" -> result += xVideosRelated(page, spec)
+            }
+        }
         if(result.isEmpty()) {
             val selectors = listOf(
                 ".RelatedVideos a[href*=/video/]:has(img)",
@@ -121,5 +130,38 @@ object AggregatorPages {
             result+=Metadata.cards(page,spec.copy(cards=selectors,link="a[href]",titleSelector=".card-t,.title,h2,h3"))
         }
         return result.filter{videoKey(it.url)!=videoKey(page.baseUri()) && URI(it.url).host==host}.distinctBy{videoKey(it.url)}
+    }
+
+    private val backgroundImage = Regex("""(?i)\bbackground(?:-image)?\s*:\s*url\(\s*['"]?([^'"\s)]+)""")
+    private val xVideosRelatedAssignment = Regex("""\bvar\s+video_related\s*=\s*""")
+
+    private fun analMediaRelated(page: Document, spec: SiteSpec): List<VideoCard> =
+        page.select(":is(#singlePostSimilarVids, #relatedPostsWrap) .item.clip").mapNotNull { tile ->
+            val link = tile.selectFirst("a.clip-link[href]") ?: return@mapNotNull null
+            val url = link.absUrl("href").toHttpUrlOrNull() ?: return@mapNotNull null
+            if (url.host != "anal.media" || !url.isHttps) return@mapNotNull null
+            val title = Metadata.title(url.toString(), listOf(link.attr("title"), link.text()), language = spec.titleLanguage)
+            if (title.isBlank() || !ContentPolicy.accepts(title, source = spec.id)) return@mapNotNull null
+            val image = tile.selectFirst(".thumb[style]")?.attr("style")?.let(backgroundImage::find)?.groupValues?.get(1)
+            VideoCard(title, url.toString(), Metadata.rememberPoster(url.toString(), image), "", emptyList())
+        }
+
+    private fun xVideosRelated(page: Document, spec: SiteSpec): List<VideoCard> {
+        val base = page.baseUri().toHttpUrlOrNull() ?: return emptyList()
+        val feed = page.select("script").firstNotNullOfOrNull { script ->
+            val text = script.data()
+            val marker = xVideosRelatedAssignment.find(text) ?: return@firstNotNullOfOrNull null
+            runCatching { JSONTokener(text.substring(marker.range.last + 1)).nextValue() as? JSONArray }.getOrNull()
+        } ?: return emptyList()
+        return (0 until feed.length()).mapNotNull { index ->
+            val item = feed.optJSONObject(index) ?: return@mapNotNull null
+            val url = base.resolve(item.optString("u")) ?: return@mapNotNull null
+            if (url.host != base.host || !url.isHttps ||
+                !Regex("^/video(?:\\.|[0-9])").containsMatchIn(url.encodedPath)) return@mapNotNull null
+            val title = Metadata.title(url.toString(), listOf(item.optString("tf"), item.optString("t")), language = spec.titleLanguage)
+            if (title.isBlank() || !ContentPolicy.accepts(title, source = spec.id)) return@mapNotNull null
+            val poster = Metadata.rememberPoster(url.toString(), item.optString("i"))
+            VideoCard(title, url.toString(), poster, Metadata.timing(item.optString("d")), emptyList())
+        }
     }
 }
