@@ -31,6 +31,7 @@ internal object SearchPosters {
         repair: suspend (MovieSearchResponse) -> MovieSearchResponse,
         defer: (MovieSearchResponse) -> Unit = {},
         coverBudgetMs: Long? = null,
+        preserveOrder: Boolean = false,
     ): List<SearchResponse> {
         val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
@@ -53,7 +54,7 @@ internal object SearchPosters {
                 }
                 // Give the requested order a head start. Check later cards only when a visible photo may be missing.
                 val backup = async {
-                    if (candidates.size <= leading) return@async
+                    if (preserveOrder || candidates.size <= leading) return@async
                     delay(300)
                     for (start in leading until candidates.size step VISIBLE) {
                         if ((0 until leading).all(ready::containsKey)) break
@@ -72,8 +73,9 @@ internal object SearchPosters {
         }
         // Move only enough verified cards to fill the first row, preserving the relative order of all other cards.
         val first = ready.keys.sorted().take(VISIBLE)
-        val ordered = first.map { ready.getValue(it) } +
-            items.mapIndexedNotNull { index, card -> if (index in first) null else card }
+        val ordered = if (preserveOrder) items.mapIndexed { index, card -> ready[index] ?: card }
+            else first.map { ready.getValue(it) } +
+                items.mapIndexedNotNull { index, card -> if (index in first) null else card }
         if (first.size < leading) {
             (0 until leading).filterNot(ready::containsKey).forEach { index ->
                 (candidates[index] as? MovieSearchResponse)?.let(defer)

@@ -53,6 +53,8 @@ private val slowFirstPageSources = setOf(
 private const val FIRST_PAGE_TARGET_MS = 3_000L
 private const val FIRST_PAGE_MERGE_MS = 1_700L
 private const val TAXONOMY_PAGE_TIMEOUT_MS = 4_500L
+private val russianLetters = Regex("[А-Яа-яЁё]")
+private val englishLetters = Regex("[A-Za-z]")
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 internal val recommendFromSearch = setOf("Ebalka", "HurtSex", "NoodleMagazine", "PornVideos", "PornoRussia", "TubeBDSM")
@@ -78,6 +80,7 @@ class ReliableProvider(
     override val hasChromecastSupport get()=source.hasChromecastSupport
     override val vpnStatus get()=source.vpnStatus
     private val titleLanguage get() = (source as? SearchPolicy)?.preferredTitleLanguage.orEmpty()
+    private val preferRussianSearch get() = providerId == "NoodleMagazine"
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
@@ -550,7 +553,8 @@ class ReliableProvider(
         val translatedTerm = if (providerId == "ProstoPorno" && forms.isEmpty() && Translation.target(query) == "ru") {
             batches.firstOrNull { it.term != query && !it.response?.items.isNullOrEmpty() }?.term
         } else null
-        val responses = batches.mapNotNull { batch ->
+        val orderedBatches = if (preferRussianSearch) batches.sortedBy { !russianLetters.containsMatchIn(it.term) } else batches
+        val responses = orderedBatches.mapNotNull { batch ->
             val response = batch.response ?: return@mapNotNull null
             if (translatedTerm == null || batch.term != query || response.items.size !in 1..2) return@mapNotNull response
             // A weak English result can be unrelated even when the translated search finds real matches.
@@ -638,15 +642,22 @@ class ReliableProvider(
         query: String, page: Int, history: SearchHistory, onListing: (SearchResponseList, Boolean) -> Unit,
     ): SearchResponseList = coroutineScope {
         val bilingual = lang in listOf("ru", "en")
-        val aliases = if (bilingual) Translation.searchAliases(query) else emptySet()
+        val originalIsRussian = russianLetters.containsMatchIn(query)
+        val aliases = if (bilingual) Translation.searchAliases(query).filterNot {
+            preferRussianSearch && originalIsRussian && !russianLetters.containsMatchIn(it)
+        }.toSet() else emptySet()
         val policy = source as? SearchPolicy
         val russianOnly = policy?.russianTitlesOnly == true
         val translates = bilingual && policy?.translateQueries != false &&
             (source as? AdaptedProvider)?.translateQueries != false &&
-            !(russianOnly && Translation.target(query) == "en")
+            !(russianOnly && Translation.target(query) == "en") && !(preferRussianSearch && originalIsRussian)
         val forms = aliases.ifEmpty { if (translates) Translation.searchForms(query, providerId) else emptySet() }
             .filterNot { russianOnly && Translation.target(it) == "ru" }
-        val companion = async { if (translates && forms.isEmpty()) Translation.translated(query) else null }
+        val companion = async {
+            if (!translates || forms.isNotEmpty()) null
+            else if (preferRussianSearch && englishLetters.containsMatchIn(query)) Translation.text(query, "ru")
+            else Translation.translated(query)
+        }
         val matches = async {
             try {
                 Result.success(upstreamSearch(query, page, history, forms, companion, onListing))
@@ -803,7 +814,8 @@ class ReliableProvider(
         val fillStrict = page == 1 && providerId in sparseReviewSources
         val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * 1_000_000L
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
-        val quickFirstPage = page == 1 && providerId in slowFirstPageSources
+        val quickFirstPage = page == 1 && providerId in slowFirstPageSources &&
+            !(preferRussianSearch && !russianLetters.containsMatchIn(query) && englishLetters.containsMatchIn(query))
         run pageOutput@{
             val refreshedFirst = if (page == 1 && history.pendingFirst?.isCompleted == true && history.latestPage < 2) {
                 finishFirstSearch(history, listingDeadline)?.also {
@@ -989,6 +1001,7 @@ class ReliableProvider(
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
             val prepared = if (page == 1) SearchPosters.prepare(
                 cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
+                preserveOrder = preferRussianSearch,
             )
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
