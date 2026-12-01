@@ -36,7 +36,7 @@ private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
-private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM")
+private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "XHamster")
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
@@ -375,7 +375,6 @@ class ReliableProvider(
                 val target = when {
                     !firstPage || providerId == null -> Int.MAX_VALUE
                     providerId == "BdsmPorn" -> BDSMPORN_FIRST_PAGE_REVIEW_TARGET
-                    providerId == "XHamster" -> SEARCH_POSTER_COUNT
                     else -> 6
                 }
                 val accepted = reviewedCards(queue, deadline, early, returnAfter = target).associateBy(::searchKey)

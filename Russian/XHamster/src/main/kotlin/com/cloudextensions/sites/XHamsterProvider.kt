@@ -37,7 +37,9 @@ class XHamsterProvider : RussianProvider(
         val requested = request.url.toHttpUrlOrNull()
         val section = requested?.pathSegments?.firstOrNull()
         val headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE)
-        val catalogueHeaders = if (section in setOf("best", "newest", "search")) {
+        val catalogueHeaders = if (section in setOf("best", "newest", "search", "videos") &&
+            headers.keys.none { it.equals("User-Agent", ignoreCase = true) }
+        ) {
             headers + ("User-Agent" to catalogueAgent)
         } else headers
         val original = super.page(request.copy(headers = catalogueHeaders))
@@ -92,14 +94,10 @@ class XHamsterProvider : RussianProvider(
         return detail.copy(title = title.ifBlank { detail.title })
     }
 
-    override suspend fun related(document: Document, detail: VideoDetail, url: String): List<SearchResponse> =
-        document.select(spec.related).flatMap { Metadata.cards(it, spec) }
-            .distinctBy { it.url }.filterNot { it.url == url }.map(::response)
-
     override suspend fun loadLinks(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val document = page(PageRequest(data))
+        val document = page(PageRequest(data, headers = mapOf("User-Agent" to Network.USER_AGENT)))
         return Playback.linksFromPage(name, mainUrl, data, document, emptyList(), subtitleCallback, callback)
     }
 }
