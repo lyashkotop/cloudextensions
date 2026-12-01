@@ -37,6 +37,8 @@ private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
+private const val VERIFIED_SEARCH_CACHE_NANOS = 300_000_000_000L
+private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
@@ -248,17 +250,17 @@ class ReliableProvider(
         } }.awaitAll()
     }
     private data class Review(val allowed:Boolean,val detail:LoadResponse?,val title:String?=detail?.name)
-    private val reviews=java.util.Collections.synchronizedMap(BoundedMap<String,Pair<Long,Review>>(128))
-    private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<String,Pair<Long,Review>>(128))
+    private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
+    private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(if (requiresListingReview) 6 else 4)
     private fun savedReview(url: String, maxAgeNanos: Long = 300_000_000_000L): Review? =
-        reviews[videoKey(url)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
+        reviews[CardKey(videoKey(url), ContentPolicy.enabled)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
     private fun remainingMillis(deadline: Long) = (deadline - System.nanoTime()) / 1_000_000
 
     private suspend fun review(
         card: SearchResponse, deadline: Long, maxAgeNanos: Long = 300_000_000_000L, home: Boolean = false,
     ): Review? {
-        val key = videoKey(card.url)
+        val key = CardKey(videoKey(card.url), ContentPolicy.enabled)
         fun cached() = savedReview(card.url, maxAgeNanos) ?: if (home) {
             homeReviews[key]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
         } else null
@@ -286,7 +288,7 @@ class ReliableProvider(
         } ?: return null
         // A homepage check can approve local metadata when its partner does not answer.
         val cache = if (home && result.allowed) homeReviews else reviews
-        cache[key] = System.nanoTime() to result
+        if (key.filtered == ContentPolicy.enabled) cache[key] = System.nanoTime() to result
         return result
     }
 
@@ -448,7 +450,8 @@ class ReliableProvider(
         val taxonomyEnds = mutableMapOf<String, Int>()
         val aliasEnds = mutableMapOf<String, Int>()
     }
-    private val searchHistory = BoundedMap<String, SearchHistory>(32)
+    private data class SearchCacheKey(val query: String, val filtered: Boolean)
+    private val searchHistory = BoundedMap<SearchCacheKey, SearchHistory>(32)
 
     private fun searchKey(card: SearchResponse): String =
         if (source is NoodlePosterSource && (source as? SearchPolicy)?.translateQueries == true) NoodleCatalogue.identity(card.url)
@@ -715,16 +718,20 @@ class ReliableProvider(
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources
         if (page < 1 || !ContentPolicy.accepts(query)) return@required newSearchResponseList(emptyList(), false)
+        val cacheKey = SearchCacheKey(Metadata.clean(query), ContentPolicy.enabled)
         val history = synchronized(searchHistory) {
-            val previous = searchHistory[query]
+            val previous = searchHistory[cacheKey]
             if (previous != null && (page != 1 || System.nanoTime() < previous.reuseFirstUntil)) previous
-            else SearchHistory().also { searchHistory[query] = it }
+            else SearchHistory().also { searchHistory[cacheKey] = it }
         }
         history.mutex.withLock {
             history.pages[page]?.let {
                 val saved = it.response
-                val fresh = saved.items.filter { card -> isListable(card.url) }.map(::cachedSearchPoster)
-                val visible = if (page == 1 && fresh.size != saved.items.size) {
+                val fresh = saved.items.filter { card ->
+                    isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url))
+                }.map(::cachedSearchPoster)
+                val needsPosterCheck = fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }
+                val visible = if (page == 1 && (fresh.size != saved.items.size || needsPosterCheck)) {
                     SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
@@ -877,8 +884,12 @@ class ReliableProvider(
             ImagePrefetch.warm(related)
             val response = newSearchResponseList((prepared + related).filter { isListable(it.url) }, pending != null || canFetch)
             if (page == 1) {
-                history.reuseFirstUntil = if (prepared.size >= SEARCH_PAGE_MINIMUM && prepared.take(SEARCH_POSTER_COUNT).all { !it.posterUrl.isNullOrBlank() })
-                    System.nanoTime() + 20_000_000_000L else 0L
+                val first = response.items.take(SEARCH_POSTER_COUNT)
+                history.reuseFirstUntil = when {
+                    first.isEmpty() || cacheKey.filtered != ContentPolicy.enabled -> 0L
+                    first.all(SearchPosters::confirmed) -> System.nanoTime() + VERIFIED_SEARCH_CACHE_NANOS
+                    else -> System.nanoTime() + SEARCH_CACHE_NANOS
+                }
             }
             if (previous?.pending != null) history.pages[page - 1] = previous.copy(pending = null)
             history.pages[page] = SavedSearchPage(response, nextSourcePage, canFetch, pending)
@@ -950,7 +961,7 @@ class ReliableProvider(
             cachedCard(key) ?: loadCard(key, background = false)
         } catch (e: ErrorLoadingException) {
             if (excludedDetails.containsMatchIn(e.message.orEmpty())) {
-                reviews[videoKey(url)] = System.nanoTime() to Review(false, null)
+                reviews[CardKey(videoKey(url), ContentPolicy.enabled)] = System.nanoTime() to Review(false, null)
             }
             if (providerId == "TubeSafari" && e.message == "Видео удалено или недоступно") {
                 removedVideos[videoKey(url)] = System.nanoTime()

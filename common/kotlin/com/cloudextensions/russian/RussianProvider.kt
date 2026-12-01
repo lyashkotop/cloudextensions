@@ -26,7 +26,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     override val mainPage get()=mainPageOf(*spec.sections.filter { ContentPolicy.accepts(it.name) }.map { it.path to it.name }.toTypedArray())
     private val homeCursors=Collections.synchronizedMap(BoundedMap<String,PageRequest>(256))
     private val homeFingerprints=Collections.synchronizedMap(BoundedMap<Pair<String,Int>,Set<String>>(256))
-    private val searches=Collections.synchronizedMap(BoundedMap<String,SearchState>(24))
+    private val searches=Collections.synchronizedMap(BoundedMap<Pair<String, Boolean>,SearchState>(24))
     private class SearchState {
         val created = System.nanoTime()
         val mutex = Mutex()
@@ -107,10 +107,11 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
 
     private suspend fun searchPages(term: String, page: Int, taxonomyUrl: String? = null): SearchResponseList {
         if (term.isEmpty() || page < 1) return newSearchResponseList(emptyList(), false)
+        val searchKey = term to ContentPolicy.enabled
         val state = synchronized(searches) {
-            val cached = searches[term]
+            val cached = searches[searchKey]
             if (cached == null || page == 1 && System.nanoTime() - cached.created > 60_000_000_000L) {
-                SearchState().also { searches[term] = it }
+                SearchState().also { searches[searchKey] = it }
             } else cached
         }
         return state.mutex.withLock {

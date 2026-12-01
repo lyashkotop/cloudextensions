@@ -10,6 +10,7 @@ private var checks=0
 private fun verify(value:Boolean,message:String){checks++;check(value){message}}
 fun main(args:Array<String>) {
     testSearchPaging()
+    testSmallSearchCache()
     testCategoryWithoutSearchResults()
     testRecommendations()
     verify(!ContentPolicy.accepts("Example SCAT video") &&

@@ -82,6 +82,12 @@ internal object SearchPosters {
         return ordered
     }
 
+    fun confirmed(card: SearchResponse): Boolean {
+        val url = card.posterUrl?.takeIf(String::isNotBlank) ?: return false
+        if (url.startsWith("file:")) return runCatching { File(URI(url)).isFile }.getOrDefault(false)
+        return PosterRequests.confirmed(url, card.posterHeaders.orEmpty())
+    }
+
     private suspend fun verify(card: SearchResponse, decode: Boolean = true): Boolean {
         val url = card.posterUrl?.takeIf(String::isNotBlank) ?: return false
         val headers = card.posterHeaders.orEmpty()

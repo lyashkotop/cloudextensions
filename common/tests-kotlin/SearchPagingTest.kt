@@ -194,3 +194,31 @@ internal fun testCategoryWithoutSearchResults() = runBlocking {
     val missing = api.search("unmatched000", 1)
     check(missing.items.isEmpty() && !missing.hasNext)
 }
+
+internal fun testSmallSearchCache() = runBlocking {
+    val poster = File.createTempFile("verified-search-poster", ".png")
+    val origin = "https://small-search.example"
+    val enabled = ContentPolicy.enabled
+    var calls = 0
+    val source = object : MainAPI(), SearchPolicy {
+        override val translateQueries = false
+        override suspend fun search(query: String, page: Int): SearchResponseList {
+            calls++
+            return newSearchResponseList(listOf(newMovieSearchResponse("A clip", "$origin/1", TvType.NSFW) {
+                posterUrl = poster.toURI().toString()
+            }), false)
+        }
+
+        override suspend fun load(url: String) = newMovieLoadResponse("A clip", url, TvType.NSFW, url)
+    }
+    try {
+        val api = ReliableProvider(source)
+        check(api.search("1", 1).items.single().posterUrl == poster.toURI().toString())
+        check(api.search("1", 1).items.size == 1 && calls == 1)
+        ContentPolicy.enabled = !enabled
+        check(api.search("1", 1).items.size == 1 && calls == 2)
+    } finally {
+        ContentPolicy.enabled = enabled
+        poster.delete()
+    }
+}

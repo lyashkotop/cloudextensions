@@ -43,7 +43,6 @@ object Translation {
         }
         return searchGroups.firstOrNull { canonical in it }.orEmpty()
     }
-    private val hurtSexNakedForms = setOf("голая", "naked", "nude")
     private val russianSlaveForms = setOf("русская рабыня", "russian slave", "russian slaves", "русские рабыни")
 
     internal val bdsmPornSlutForms = setOf("шлюха", "шлюхи", "slut", "whore")
@@ -52,7 +51,6 @@ object Translation {
 
     internal fun searchForms(query: String, providerId: String? = null): Set<String> {
         val term = Metadata.clean(query).lowercase(Locale.ROOT)
-        if (providerId == "HurtSex" && term in hurtSexNakedForms) return hurtSexNakedForms
         if (providerId == "BdsmPorn") {
             if (term == "русская") return setOf("russian")
             if (term in bdsmPornSlutForms) return bdsmPornSlutForms
@@ -62,7 +60,7 @@ object Translation {
         return russianSlaveForms.takeIf { term in it }.orEmpty()
     }
 
-    private const val TRANSLATION_TTL_MS = 86_400_000L
+    private const val TRANSLATION_TTL_MS = 180L * 86_400_000L
     private const val FAILURE_TTL_MS = 30_000L
     private data class Entry(val time: Long, val value: String?) {
         fun fresh(now: Long) = now - time in 0 until (if (value == null) FAILURE_TTL_MS else TRANSLATION_TTL_MS)
