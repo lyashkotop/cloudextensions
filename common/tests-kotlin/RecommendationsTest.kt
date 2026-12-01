@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newSearchResponseList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -35,6 +36,29 @@ internal fun testRecommendations() = runBlocking {
         val expected = (listOf("good", "slow") + related.take(8)).map { "$base/$it" }
         check(card.recommendations.orEmpty().map { it.url } == expected)
     }
+
+    val searchSource = object : MainAPI(), SearchPolicy {
+        override var lang = "ru"
+        override var mainUrl = base
+        override val translateQueries = false
+        private fun listing(ids: List<String>) = ids.map { id ->
+            newMovieSearchResponse("Sample clip", "$base/$id", TvType.NSFW)
+        }
+
+        override suspend fun search(query: String, page: Int) =
+            newSearchResponseList(listing((1..query.toInt()).map { "$query-match-$it" }), false)
+
+        override suspend fun load(url: String) = newMovieLoadResponse("Sample clip", url, TvType.NSFW, url) {
+            recommendations = listing(listOf("1-match-1", "2-match-1", "2-match-2", "similar", "similar"))
+        }
+    }
+    val bdsm = ReliableProvider(searchSource, "BdsmPorn")
+    val other = ReliableProvider(searchSource, "Other")
+    fun ids(items: List<com.lagradost.cloudstream3.SearchResponse>) = items.map { it.url.substringAfterLast('/') }
+    check(bdsm.search("0", 1).items.isEmpty())
+    check(ids(bdsm.search("2", 1).items) == listOf("2-match-1", "2-match-2", "1-match-1", "similar"))
+    check(ids(other.search("2", 1).items) == listOf("2-match-1", "2-match-2"))
+    check(ids(bdsm.search("3", 1).items) == listOf("3-match-1", "3-match-2", "3-match-3"))
 
     val listedPoster = "$base/poster.jpg"
     val slowPoster = object : MainAPI(), PosterSource {

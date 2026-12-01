@@ -681,6 +681,21 @@ class ReliableProvider(
         FirstSearchBatch(checkNotNull(ready), complete = false)
     }
 
+    private suspend fun sparseSearchRecommendations(
+        matches: List<SearchResponse>, deadline: Long,
+    ): List<SearchResponse> = coroutineScope {
+        val related = RequestLimits.optional(minOf(2_500L, remainingMillis(deadline))) {
+            matches.map { card ->
+                async { RequestLimits.optional(2_400L) { load(card.url).recommendations.orEmpty() }.orEmpty() }
+            }.awaitAll().flatten()
+        }.orEmpty()
+        val matched = matches.flatMap(::listingKeys).toSet()
+        distinctListings(related).asSequence()
+            .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) && listingKeys(it).none(matched::contains) }
+            .take(RECOMMENDATION_LIMIT)
+            .toList()
+    }
+
     override suspend fun search(query: String, page: Int): SearchResponseList = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
         val started = System.nanoTime()
         val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
@@ -821,13 +836,18 @@ class ReliableProvider(
             }
 
             early.values.forEach { it.cancel() }
-            prefetchCards(cards)
+            val matches = cards.filter { isListable(it.url) }
+            val related = if (sparseBDSM && matches.size in 1..2) {
+                sparseSearchRecommendations(matches, listingDeadline - 500_000_000L)
+            } else emptyList()
+            prefetchCards(matches)
             val coverDeadline = if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
             val prepared = if (page == 1) SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
-            val response = newSearchResponseList(prepared.filter { isListable(it.url) }, pending != null || canFetch)
+            ImagePrefetch.warm(related)
+            val response = newSearchResponseList((prepared + related).filter { isListable(it.url) }, pending != null || canFetch)
             if (page == 1) {
                 history.reuseFirstUntil = if (prepared.size >= SEARCH_PAGE_MINIMUM && prepared.take(SEARCH_POSTER_COUNT).all { !it.posterUrl.isNullOrBlank() })
                     System.nanoTime() + 20_000_000_000L else 0L
