@@ -39,6 +39,22 @@ data class PageRequest(val url: String, val data: Map<String, String>? = null, v
 internal class BoundedMap<K,V>(private val capacity: Int): LinkedHashMap<K,V>(16, .75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K,V>?) = size > capacity
 }
+/** Keeps page one and a small window of recently used pages under the owner's lock. */
+internal class SearchPageWindow<T> {
+    private var first: T? = null
+    private val recent = BoundedMap<Int, T>(4)
+
+    operator fun get(page: Int): T? = if (page == 1) first else recent[page]
+
+    operator fun set(page: Int, value: T) {
+        if (page == 1) first = value else recent[page] = value
+    }
+
+    fun clearFirst() {
+        first = null
+    }
+}
+
 internal fun absolute(base: String, value: String?): String? = try {
     val raw = value.orEmpty().trim()
     if (raw.isEmpty() || raw.startsWith("data:") || raw.startsWith("javascript:") || raw == "#") null

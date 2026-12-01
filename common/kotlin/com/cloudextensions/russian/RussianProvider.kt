@@ -30,7 +30,8 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     private class SearchState {
         val created = System.nanoTime()
         val mutex = Mutex()
-        val pages = mutableMapOf<Int, SearchResponseList>()
+        val pages = SearchPageWindow<SearchResponseList>()
+        var latestPage = 0
         val seen = mutableSetOf<String>()
         val fingerprints = mutableSetOf<Set<String>>()
         var next: PageRequest? = null
@@ -116,23 +117,25 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         }
         return state.mutex.withLock {
             state.pages[page]?.let { return@withLock it }
-            // Walk the site's real cursors when CloudStream requests a later page first.
-            for (number in (state.pages.size + 1)..page) {
-                val route = if (number == 1) taxonomyUrl?.let { PageRequest(it) } ?: searchRequest(term) else state.next
+            // An evicted page can be replayed without rewinding the active source cursor.
+            val progress = if (page <= state.latestPage) SearchState() else state
+            for (number in (progress.latestPage + 1)..page) {
+                val route = if (number == 1) taxonomyUrl?.let { PageRequest(it) } ?: searchRequest(term) else progress.next
                 if (route == null) return@withLock newSearchResponseList(emptyList(), false)
                 val result = fetchSearchPage(route, taxonomyUrl != null, term.takeIf { number == 1 && taxonomyUrl == null })
                 val fingerprint = result.cards.flatMap { Metadata.catalogueKeys(spec.id, it.url) }.toSet()
-                val repeats = fingerprint.isNotEmpty() && !state.fingerprints.add(fingerprint)
-                state.next = result.next.takeUnless { repeats }
+                val repeats = fingerprint.isNotEmpty() && !progress.fingerprints.add(fingerprint)
+                progress.next = result.next.takeUnless { repeats }
                 val fresh = if (repeats) emptyList() else result.cards.filter { card ->
                     val keys = Metadata.catalogueKeys(spec.id, card.url)
-                    val duplicate = keys.any(state.seen::contains)
-                    state.seen.addAll(keys)
+                    val duplicate = keys.any(progress.seen::contains)
+                    progress.seen.addAll(keys)
                     !duplicate
                 }
-                state.pages[number] = newSearchResponseList(fresh.map(::response), state.next != null)
+                progress.pages[number] = newSearchResponseList(fresh.map(::response), progress.next != null)
+                progress.latestPage = number
             }
-            state.pages.getValue(page)
+            checkNotNull(progress.pages[page])
         }
     }
 

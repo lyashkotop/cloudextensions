@@ -232,3 +232,69 @@ internal fun testSmallSearchCache() = runBlocking {
         poster.delete()
     }
 }
+
+internal fun testSearchPageWindow() = runBlocking {
+    val poster = File.createTempFile("search-window", ".png")
+    val origin = "https://page-window.example"
+    val loads = mutableListOf<Int>()
+    val source = object : MainAPI(), SearchPolicy {
+        override val translateQueries = false
+
+        override suspend fun search(query: String, page: Int): SearchResponseList {
+            loads += page
+            val start = (page - 1) * 20 + 1
+            val ids = (if (page == 1) emptyList() else listOf(1)) + (start..start + 19)
+            return newSearchResponseList(ids.map { id ->
+                newMovieSearchResponse("Video $id", "$origin/video/$id", TvType.NSFW) {
+                    posterUrl = poster.toURI().toString()
+                }
+            }, page < 11)
+        }
+
+        override suspend fun load(url: String) = newMovieLoadResponse("Video detail", url, TvType.NSFW, url)
+    }
+    try {
+        val wrapped = ReliableProvider(source)
+        fun SearchResponseList.ids() = items.map { it.url.substringAfterLast('/').toInt() }
+        for (page in 1..10) {
+            val result = wrapped.search("1", page)
+            check(result.ids() == ((page - 1) * 20 + 1..page * 20).toList())
+        }
+        val count = loads.size
+        check(wrapped.search("1", 1).ids() == (1..20).toList())
+        check(wrapped.search("1", 9).ids() == (161..180).toList())
+        check(loads.size == count)
+        check(wrapped.search("1", 2).ids() == (21..40).toList())
+        check(loads.size > count)
+        val next = wrapped.search("1", 11)
+        check(next.ids() == (201..220).toList() && !next.hasNext)
+
+        val nativeLoads = mutableListOf<Int>()
+        val native = object : RussianProvider(SiteSpec(
+            id = "NativeWindow", title = "Catalogue", origin = origin,
+            cards = ".item", link = "a", titleSelector = "a", sections = emptyList(),
+        )) {
+            override suspend fun searchRequest(term: String) = PageRequest("$origin/search?page=1")
+
+            override suspend fun page(request: PageRequest): org.jsoup.nodes.Document {
+                val number = request.url.substringAfterLast('=').toInt()
+                nativeLoads += number
+                val duplicate = if (number == 1) "" else """<div class="item"><a href="/video/1">Video one</a></div>"""
+                return org.jsoup.Jsoup.parse(
+                    duplicate + """<div class="item"><a href="/video/$number">Video $number</a></div>""" +
+                        """<a rel="next" href="/search?page=${number + 1}">Next</a>""",
+                    request.url,
+                )
+            }
+        }
+        check(native.search("1", 10).ids() == listOf(10))
+        check(native.search("1", 1).ids() == listOf(1))
+        check(nativeLoads.size == 10)
+        check(native.search("1", 2).ids() == listOf(2))
+        check(nativeLoads.size == 12)
+        check(native.search("1", 11).ids() == listOf(11))
+        check(nativeLoads.last() == 11)
+    } finally {
+        poster.delete()
+    }
+}

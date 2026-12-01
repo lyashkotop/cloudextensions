@@ -454,7 +454,9 @@ class ReliableProvider(
     private class SearchHistory {
         val mutex = Mutex()
         @Volatile var reuseFirstUntil = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
-        val pages = mutableMapOf<Int, SavedSearchPage>()
+        val pages = SearchPageWindow<SavedSearchPage>()
+        val firstSeenAt = mutableMapOf<String, Int>()
+        var latestPage = 0
         var reviewRank: Map<String, Int> = emptyMap()
         @Volatile var pendingFirst: Deferred<CompletedFirstSearch>? = null
         var taxonomy: List<Section>? = null
@@ -749,7 +751,37 @@ class ReliableProvider(
             .toList()
     }
 
-    override suspend fun search(query: String, page: Int): SearchResponseList = RequestLimits.required(
+    override suspend fun search(query: String, page: Int): SearchResponseList {
+        if (page < 1 || !ContentPolicy.accepts(query)) return newSearchResponseList(emptyList(), false)
+        val cacheKey = SearchCacheKey(Metadata.clean(query), ContentPolicy.enabled)
+        val history = synchronized(searchHistory) {
+            val previous = searchHistory[cacheKey]
+            if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
+            else SearchHistory().also { searchHistory[cacheKey] = it }
+        }
+        val current = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS + BDSMPORN_RELATED_RESERVE_MS) {
+            history.mutex.withLock {
+                if (page <= history.latestPage && history.pages[page] == null) null
+                else searchPage(query, page, cacheKey, history)
+            }
+        }
+        if (current != null) return current
+
+        // Replay an old page without changing the cursor the active feed uses to scroll forward.
+        return RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
+            val replay = SearchHistory()
+            var result = newSearchResponseList(emptyList(), false)
+            for (number in 1..page) {
+                result = searchPage(query, number, cacheKey, replay)
+                if (number < page && !result.hasNext) return@required newSearchResponseList(emptyList(), false)
+            }
+            result
+        }
+    }
+
+    private suspend fun searchPage(
+        query: String, page: Int, cacheKey: SearchCacheKey, history: SearchHistory,
+    ): SearchResponseList = RequestLimits.required(
         "Поиск", LISTING_TIMEOUT_MS + if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
     ) {
         val started = System.nanoTime()
@@ -759,16 +791,12 @@ class ReliableProvider(
         val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * 1_000_000L
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources
-        if (page < 1 || !ContentPolicy.accepts(query)) return@required newSearchResponseList(emptyList(), false)
-        val cacheKey = SearchCacheKey(Metadata.clean(query), ContentPolicy.enabled)
-        val history = synchronized(searchHistory) {
-            val previous = searchHistory[cacheKey]
-            if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
-            else SearchHistory().also { searchHistory[cacheKey] = it }
-        }
-        history.mutex.withLock {
-            val refreshedFirst = if (page == 1 && history.pendingFirst?.isCompleted == true && 2 !in history.pages) {
-                finishFirstSearch(history, listingDeadline)?.also { history.pages.remove(1) }
+        run pageOutput@{
+            val refreshedFirst = if (page == 1 && history.pendingFirst?.isCompleted == true && history.latestPage < 2) {
+                finishFirstSearch(history, listingDeadline)?.also {
+                    history.pages.clearFirst()
+                    history.firstSeenAt.clear()
+                }
             } else null
             history.pages[page]?.let {
                 val saved = it.response
@@ -780,7 +808,7 @@ class ReliableProvider(
                     SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
-                return@withLock newSearchResponseList(visible, saved.hasNext)
+                return@pageOutput newSearchResponseList(visible, saved.hasNext)
             }
             // CloudStream normally calls consecutive pages. Independently requested pages retain
             // the provider's existing numeric cursor behavior.
@@ -788,9 +816,7 @@ class ReliableProvider(
             var nextSourcePage = previous?.nextSourcePage ?: page
             var canFetch = previous?.canFetch ?: true
             var pending = previous?.pending
-            val seen = history.pages.asSequence().filter { it.key < page }
-                .flatMap { it.value.response.items.asSequence() }
-                .flatMap { listingKeys(it).asSequence() }.toMutableSet()
+            val seen = history.firstSeenAt.asSequence().filter { it.value < page }.mapTo(hashSetOf()) { it.key }
             val cards = mutableListOf<SearchResponse>()
             val genre = lang in listOf("ru", "en") && Translation.searchAliases(query).isNotEmpty()
             val expandSparse = requiresListingReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
@@ -946,6 +972,10 @@ class ReliableProvider(
             }
             if (previous?.pending != null) history.pages[page - 1] = previous.copy(pending = null)
             history.pages[page] = SavedSearchPage(response, nextSourcePage, canFetch, pending)
+            for (card in response.items) for (key in listingKeys(card)) {
+                if (page < (history.firstSeenAt[key] ?: Int.MAX_VALUE)) history.firstSeenAt[key] = page
+            }
+            history.latestPage = maxOf(history.latestPage, page)
             response
         }
     }
