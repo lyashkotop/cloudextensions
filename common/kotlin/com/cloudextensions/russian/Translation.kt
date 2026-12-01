@@ -60,7 +60,7 @@ object Translation {
         return russianSlaveForms.takeIf { term in it }.orEmpty()
     }
 
-    private const val TRANSLATION_TTL_MS = 180L * 86_400_000L
+    private const val TRANSLATION_TTL_MS = 90L * 365 * 86_400_000L
     private const val FAILURE_TTL_MS = 30_000L
     private data class Entry(val time: Long, val value: String?) {
         fun fresh(now: Long) = now - time in 0 until (if (value == null) FAILURE_TTL_MS else TRANSLATION_TTL_MS)
