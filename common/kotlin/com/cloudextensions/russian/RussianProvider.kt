@@ -231,6 +231,15 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
             applyVideoDuration(detail.duration)
         }
     }
+    internal suspend fun relatedForSearch(url: String): List<SearchResponse> {
+        val document = page(PageRequest(url))
+        val detail = readMetadata(document)
+        if (!ContentPolicy.accepts(detail.title, detail.tags + Metadata.cardTags(url), detail.description, spec.id)) {
+            return emptyList()
+        }
+        return related(document, detail, url)
+    }
+
     protected open suspend fun related(document: Document,detail: VideoDetail,url: String): List<SearchResponse> {
         val result=LinkedHashMap<String,VideoCard>()
         fun add(cards: List<VideoCard>) { for(card in cards)if (Metadata.catalogueKey(spec.id, card.url) != Metadata.catalogueKey(spec.id, url)) result.putIfAbsent(Metadata.catalogueKey(spec.id, card.url), card) }

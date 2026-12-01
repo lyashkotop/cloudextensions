@@ -681,16 +681,16 @@ class ReliableProvider(
         FirstSearchBatch(checkNotNull(ready), complete = false)
     }
 
-    private suspend fun sparseSearchRecommendations(
-        matches: List<SearchResponse>, deadline: Long,
-    ): List<SearchResponse> = coroutineScope {
-        val related = RequestLimits.optional(minOf(2_500L, remainingMillis(deadline))) {
-            matches.map { card ->
-                async { RequestLimits.optional(2_400L) { load(card.url).recommendations.orEmpty() }.orEmpty() }
-            }.awaitAll().flatten()
+    private suspend fun findSearchRecommendations(card: SearchResponse): List<SearchResponse> =
+        RequestLimits.optional(4_000L) {
+            val native = source as? RussianProvider
+            if (native == null) load(card.url).recommendations.orEmpty()
+            else withContext(Network.CacheDetail) { native.relatedForSearch(card.url) }
         }.orEmpty()
+
+    private fun sparseSearchRecommendations(matches: List<SearchResponse>, related: List<SearchResponse>): List<SearchResponse> {
         val matched = matches.flatMap(::listingKeys).toSet()
-        distinctListings(related).asSequence()
+        return distinctListings(related).asSequence()
             .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) && listingKeys(it).none(matched::contains) }
             .take(RECOMMENDATION_LIMIT)
             .toList()
@@ -739,6 +739,13 @@ class ReliableProvider(
             val early = ConcurrentHashMap<String, Deferred<Review?>>()
             val searchScope = CoroutineScope(coroutineContext)
             var firstPhotos: Job? = null
+            val similarTasks = mutableMapOf<String, Deferred<List<SearchResponse>>>()
+            fun startSimilar(cards: List<SearchResponse>) {
+                for (card in cards) similarTasks.getOrPut(searchKey(card)) {
+                    searchScope.async { findSearchRecommendations(card) }
+                }
+            }
+
             fun prepareLeadingCards(response: SearchResponseList, isOriginal: Boolean) {
                 val items = response.items
                 if (page != 1 || providerId == null || quickFirstPage && !requiresListingReview && !isOriginal) return
@@ -765,7 +772,7 @@ class ReliableProvider(
             while (cards.size < SEARCH_PAGE_SIZE) {
                 val followUp = if (sparseBDSM && cards.size in 1 until minimum) {
                     sparseDeadline ?: minOf(
-                        listingDeadline - 2_000_000_000L,
+                        listingDeadline - 4_500_000_000L,
                         System.nanoTime() + BDSMPORN_SPARSE_BUDGET_MS * 1_000_000L,
                     ).also { sparseDeadline = it }
                 } else null
@@ -827,6 +834,8 @@ class ReliableProvider(
                     candidates.copy(cards = it, retried = candidates.retried + retry.map(::searchKey))
                 }
                 cards += checked
+                if (sparseBDSM && cards.size in 1..2) startSimilar(cards)
+                else if (similarTasks.isNotEmpty()) similarTasks.values.forEach { it.cancel() }
                 checked.forEach { seen.addAll(listingKeys(it)) }
                 val canFillSparsePage = sparseBDSM && cards.size in 1 until minimum &&
                     (pending != null || canFetch) && sparseDeadline?.let { remainingMillis(it) > 0 } != false
@@ -838,8 +847,16 @@ class ReliableProvider(
             early.values.forEach { it.cancel() }
             val matches = cards.filter { isListable(it.url) }
             val related = if (sparseBDSM && matches.size in 1..2) {
-                sparseSearchRecommendations(matches, listingDeadline - 500_000_000L)
+                startSimilar(matches)
+                val available = matches.flatMap { card ->
+                    val task = similarTasks.getValue(searchKey(card))
+                    if (task.isCancelled) emptyList()
+                    else if (task.isCompleted) task.await()
+                    else withTimeoutOrNull(remainingMillis(listingDeadline - 500_000_000L)) { task.await() }.orEmpty()
+                }
+                sparseSearchRecommendations(matches, available)
             } else emptyList()
+            similarTasks.values.forEach { it.cancel() }
             prefetchCards(matches)
             val coverDeadline = if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
