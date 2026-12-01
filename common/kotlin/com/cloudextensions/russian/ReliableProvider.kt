@@ -390,11 +390,12 @@ class ReliableProvider(
 
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", LISTING_TIMEOUT_MS) {
         val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
-        val fastHome = (source as? NoodlePosterSource)?.fastHomeCovers == true
+        val fastDomashka = providerId == "Domashka"
+        val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
-        val lookAhead = if (fastReview || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
+        val lookAhead = if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
         val result = randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
-            if (fastReview) Network.catalogue { source.getMainPage(number, request) }
+            if (fastReview || fastDomashka) Network.catalogue { source.getMainPage(number, request) }
             else source.getMainPage(number, request)
         } ?: return@required newHomePageResponse(emptyList(), false)
         val rows = coroutineScope {

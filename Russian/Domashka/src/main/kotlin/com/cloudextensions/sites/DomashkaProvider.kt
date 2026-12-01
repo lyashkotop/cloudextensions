@@ -48,7 +48,6 @@ private val domashkaCategories = listOf(
     Section("МЖМ", "/mzhm/"),
     Section("Молодые", "/molodye/"),
     Section("Натуральные сиськи", "/naturalnye-siski/"),
-    Section("Негры", "/negry/"),
     Section("Пьяные", "/pyanye/"),
     Section("Раком", "/rakom/"),
     Section("Рыжие волосы", "/ryzhie-volosy/"),
@@ -60,7 +59,6 @@ private val domashkaCategories = listOf(
     Section("Спящие", "/spyaschie/"),
     Section("Стоны", "/stony/"),
     Section("Стоя", "/stoya/"),
-    Section("Толстые", "/tolstye/"),
 )
 
 class DomashkaProvider : RussianProvider(
@@ -114,7 +112,7 @@ class DomashkaProvider : RussianProvider(
         if (titles.isEmpty()) return document
         val budget = when {
             address.encodedPath == "/search/" -> 1000L
-            request.allowNotFound && domashkaCategories.any { address.encodedPath.startsWith(it.path) } -> 650L
+            spec.sections.any { address.encodedPath.startsWith(it.path) } -> 650L
             else -> 4500L
         }
         val translated = RequestLimits.optional(budget) {
