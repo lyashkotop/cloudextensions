@@ -298,3 +298,34 @@ internal fun testSearchPageWindow() = runBlocking {
         poster.delete()
     }
 }
+
+internal fun testSparseProviderFillsFromNextSourcePage() = runBlocking {
+    val poster = File.createTempFile("sparse-search", ".png")
+    val origin = "https://sparse-fixture.example"
+    val source = object : MainAPI(), SearchPolicy {
+        override val translateQueries = false
+        override val requiresListingReview = true
+
+        override suspend fun search(query: String, page: Int): SearchResponseList {
+            val ids = if (page == 1) listOf(1, 2, 3) else (4..8).toList()
+            return newSearchResponseList(ids.map { id ->
+                newMovieSearchResponse("Video $id", "$origin/$id", TvType.NSFW) {
+                    posterUrl = poster.toURI().toString()
+                }
+            }, page == 1)
+        }
+
+        override suspend fun load(url: String): LoadResponse {
+            if (url.endsWith("/2")) throw com.lagradost.cloudstream3.ErrorLoadingException("Could not verify right now")
+            return newMovieLoadResponse("Video detail", url, TvType.NSFW, url) {
+                if (url.endsWith("/3")) tags = listOf("scat")
+            }
+        }
+    }
+    try {
+        val results = ReliableProvider(source, "HurtSex").search("1", 1).items
+        check(results.map { it.url.substringAfterLast('/').toInt() } == listOf(1, 4, 5, 6, 7, 8))
+    } finally {
+        poster.delete()
+    }
+}

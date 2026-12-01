@@ -150,6 +150,8 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     protected open fun nextSearchPage(document: Document, results: Element, route: PageRequest): PageRequest? =
         Pagination.next(results, route)
 
+    protected open fun acceptsCategoryRedirect(route: PageRequest, document: Document): Boolean = false
+
     private suspend fun fetchSearchPage(route: PageRequest, taxonomy: Boolean = false, term: String? = null): SearchPage {
         val document = page(route.copy(allowNotFound = true))
         val actual = URI(document.baseUri())
@@ -161,7 +163,8 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
             val terms = (listOf(term) + aliases).flatMap(TaxonomySearch::terms).toSet()
             if (requested.host?.removePrefix("www.") == actual.host?.removePrefix("www.") &&
                 path.trimEnd('/') != requested.path.orEmpty().trimEnd('/') &&
-                TaxonomySearch.matchesPath(path, terms, expandGenre = aliases.isNotEmpty()) &&
+                (TaxonomySearch.matchesPath(path, terms, expandGenre = aliases.isNotEmpty()) ||
+                    acceptsCategoryRedirect(route, document)) &&
                 document.selectFirst(spec.cards) != null
             ) {
                 redirects[term] = Section(term, document.baseUri())

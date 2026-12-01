@@ -34,6 +34,14 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   val count = heading.select("span").last()?.text()
   return count?.replace(Regex("[^0-9]"), "")?.toLongOrNull()?.let { it > 0 } == true
  }
+ override fun acceptsCategoryRedirect(route: PageRequest, document: Document): Boolean {
+  val requested = route.url.toHttpUrlOrNull() ?: return false
+  if (requested.encodedPath.trimEnd('/') != "/search" || requested.queryParameter("q").isNullOrBlank()) return false
+  val actual = document.baseUri().toHttpUrlOrNull() ?: return false
+  val parts = actual.pathSegments.filter(String::isNotBlank)
+  val category = parts.getOrNull(parts.lastIndex - 1)
+  return category == "category" && document.selectFirst("h1.content-header-title > span") != null
+ }
  private fun russian(request: PageRequest) =
   request.copy(headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE))
  private fun canonicalPartnerRequest(request: PageRequest): PageRequest {

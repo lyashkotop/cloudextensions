@@ -35,6 +35,8 @@ private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
 private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
+private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
+private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM")
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
@@ -256,7 +258,11 @@ class ReliableProvider(
     private data class Review(val allowed:Boolean,val detail:LoadResponse?,val title:String?=detail?.name)
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
-    private val reviewPermits = Semaphore(if (requiresListingReview) 6 else 4)
+    private val reviewPermits = Semaphore(when {
+        providerId in sparseReviewSources -> 8
+        requiresListingReview -> 6
+        else -> 4
+    })
     private fun savedReview(url: String, maxAgeNanos: Long = 300_000_000_000L): Review? =
         reviews[CardKey(videoKey(url), ContentPolicy.enabled)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
     private fun remainingMillis(deadline: Long) = (deadline - System.nanoTime()) / 1_000_000
@@ -369,7 +375,7 @@ class ReliableProvider(
                 val target = when {
                     !firstPage || providerId == null -> Int.MAX_VALUE
                     providerId == "BdsmPorn" -> BDSMPORN_FIRST_PAGE_REVIEW_TARGET
-                    providerId == "XHamster" || providerId == "TubeBDSM" -> SEARCH_POSTER_COUNT
+                    providerId == "XHamster" -> SEARCH_POSTER_COUNT
                     else -> 6
                 }
                 val accepted = reviewedCards(queue, deadline, early, returnAfter = target).associateBy(::searchKey)
@@ -788,6 +794,7 @@ class ReliableProvider(
         val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
         val firstPageTarget = started + FIRST_PAGE_TARGET_MS * 1_000_000L
         val sparseBDSM = page == 1 && providerId == "BdsmPorn"
+        val fillStrict = page == 1 && providerId in sparseReviewSources
         val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * 1_000_000L
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources
@@ -860,12 +867,19 @@ class ReliableProvider(
 
 
             while (cards.size < SEARCH_PAGE_SIZE) {
-                val followUp = if (sparseBDSM && cards.size in 1 until minimum) {
-                    sparseDeadline ?: minOf(
-                        listingDeadline - 4_500_000_000L,
-                        System.nanoTime() + BDSMPORN_SPARSE_BUDGET_MS * 1_000_000L,
-                    ).also { sparseDeadline = it }
-                } else null
+                val followUp = when {
+                    sparseBDSM && cards.size in 1 until minimum ->
+                        sparseDeadline ?: minOf(
+                            listingDeadline - 4_500_000_000L,
+                            System.nanoTime() + BDSMPORN_SPARSE_BUDGET_MS * 1_000_000L,
+                        ).also { sparseDeadline = it }
+                    fillStrict && cards.size < minimum && deadline != null ->
+                        sparseDeadline ?: minOf(
+                            listingDeadline - 750_000_000L,
+                            maxOf(System.nanoTime(), deadline) + SPARSE_SEARCH_RECHECK_MS * 1_000_000L,
+                        ).also { sparseDeadline = it }
+                    else -> null
+                }
                 val candidates: SearchCandidates
                 if (pending != null) candidates = pending else {
                     if (!canFetch || limit == 0) break
@@ -906,7 +920,7 @@ class ReliableProvider(
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
                 var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early, firstPage = page == 1)
-                if ((checked.isEmpty() || aggregateSearch && checked.size < SEARCH_PAGE_MINIMUM) &&
+                if ((checked.isEmpty() || (aggregateSearch || fillStrict) && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
                     useFastBudget = false
@@ -933,8 +947,9 @@ class ReliableProvider(
                 if (sparseBDSM && cards.size in 1..2) startSimilar(cards)
                 else if (similarTasks.isNotEmpty()) similarTasks.values.forEach { it.cancel() }
                 checked.forEach { seen.addAll(listingKeys(it)) }
-                val canFillSparsePage = sparseBDSM && cards.size in 1 until minimum &&
-                    (pending != null || canFetch) && sparseDeadline?.let { remainingMillis(it) > 0 } != false
+                val sparse = (sparseBDSM && cards.size in 1 until minimum) || (fillStrict && cards.size < minimum)
+                val canFillSparsePage = sparse && (pending != null || canFetch) &&
+                    sparseDeadline?.let { remainingMillis(it) > 0 } != false
                 if (!completeBatch || cards.size >= minimum ||
                     !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
                     unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)) break
