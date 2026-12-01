@@ -11,12 +11,17 @@ import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
 import com.cloudextensions.russian.Translation
 import com.cloudextensions.russian.VideoDetail
+import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -61,6 +66,14 @@ private val domashkaCategories = listOf(
     Section("Стоя", "/stoya/"),
 )
 
+private val hiddenHomeCategories = setOf(
+    "/bryunetki/", "/tolstye/", "/negry/", "/soset/", "/blondinki/", "/bolshoy-chlen/",
+)
+
+private object DomashkaHome : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<DomashkaHome>
+}
+
 class DomashkaProvider : RussianProvider(
     SiteSpec(
         id = "Domashka",
@@ -77,10 +90,12 @@ class DomashkaProvider : RussianProvider(
         sections = listOf(
             Section("Новинки", "/new/"),
             Section("Популярное", "/popular/"),
-        ) + domashkaCategories,
+        ) + domashkaCategories.filterNot { it.path in hiddenHomeCategories },
         searchSections = domashkaCategories,
     ),
 ), PosterSource {
+    override suspend fun getMainPage(page: Int, request: MainPageRequest) =
+        withContext(DomashkaHome) { super.getMainPage(page, request) }
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())
@@ -111,8 +126,9 @@ class DomashkaProvider : RussianProvider(
         val titles = cards.map { it.second }.distinct()
         if (titles.isEmpty()) return document
         val budget = when {
+            coroutineContext[DomashkaHome.Key] != null -> 180L
             address.encodedPath == "/search/" -> 1000L
-            spec.sections.any { address.encodedPath.startsWith(it.path) } -> 650L
+            domashkaCategories.any { address.encodedPath.startsWith(it.path) } -> 650L
             else -> 4500L
         }
         val translated = RequestLimits.optional(budget) {
