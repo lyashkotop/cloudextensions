@@ -449,6 +449,7 @@ class ReliableProvider(
     private data class SearchCandidates(
         val cards: List<SearchResponse>,
         val reviewRank: Map<String, Int>,
+        val categoryKeys: Set<String>,
         val retried: Set<String> = emptySet(),
     )
     private data class SavedSearchPage(
@@ -464,6 +465,7 @@ class ReliableProvider(
         val firstSeenAt = mutableMapOf<String, Int>()
         var latestPage = 0
         var reviewRank: Map<String, Int> = emptyMap()
+        var categoryKeys: Set<String> = emptySet()
         @Volatile var pendingFirst: Deferred<CompletedFirstSearch>? = null
         var taxonomy: List<Section>? = null
         val taxonomyEnds = mutableMapOf<String, Int>()
@@ -575,7 +577,7 @@ class ReliableProvider(
 
     private suspend fun taxonomyResults(
         terms: Set<String>, page: Int, history: SearchHistory, aliases: Set<String>,
-        onListing: (SearchResponseList, Boolean) -> Unit, redirected: List<Section> = emptyList(),
+        redirected: List<Section> = emptyList(),
         discoverMore: Boolean = false,
     ): List<SearchResponseList> = coroutineScope {
         if (terms.isEmpty()) return@coroutineScope emptyList()
@@ -592,7 +594,6 @@ class ReliableProvider(
                                 }
                         }
                     }
-                    if (response != null) onListing(response, false)
                     section to response
                 }
             }
@@ -656,27 +657,32 @@ class ReliableProvider(
             }
         }
         val originalTerms = (listOf(query) + forms).flatMap(TaxonomySearch::terms).toSet()
-        val taxonomy = async { taxonomyResults(originalTerms, page, history, aliases, onListing) }
+        val taxonomy = async { taxonomyResults(originalTerms, page, history, aliases) }
         val search = matches.await()
         val feeds = taxonomy.await().toMutableList()
         val translated = companion.await()
         val translatedTerms = translated?.let(TaxonomySearch::terms).orEmpty() - originalTerms
         if (page == 1 && translatedTerms.isNotEmpty()) {
-            feeds += taxonomyResults(translatedTerms, page, history, aliases, onListing, discoverMore = true)
+            feeds += taxonomyResults(translatedTerms, page, history, aliases, discoverMore = true)
         }
         if (page == 1 && source is RussianProvider) {
             val redirected = (listOfNotNull(query, translated) + forms).mapNotNull(source::redirectedTaxonomy)
             if (redirected.isNotEmpty()) {
-                feeds += taxonomyResults(originalTerms + translatedTerms, page, history, aliases, onListing, redirected)
+                feeds += taxonomyResults(originalTerms + translatedTerms, page, history, aliases, redirected)
             }
         }
         val original = if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
-        newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })
+        val direct = original?.items.orEmpty()
+        val categories = feeds.flatMap { it.items }
+        history.categoryKeys = if (categories.isEmpty()) emptySet()
+            else categories.mapTo(hashSetOf(), ::searchKey).apply { direct.forEach { remove(searchKey(it)) } }
+        newSearchResponseList(direct + categories, original?.hasNext == true || feeds.any { it.hasNext })
     }
 
     private fun mergeFirstSearch(history: SearchHistory, completed: CompletedFirstSearch): SearchResponseList {
         val branch = completed.history
         history.reviewRank = branch.reviewRank
+        history.categoryKeys = branch.categoryKeys
         history.taxonomy = branch.taxonomy
         history.taxonomyEnds.putAll(branch.taxonomyEnds)
         history.aliasEnds.putAll(branch.aliasEnds)
@@ -825,6 +831,7 @@ class ReliableProvider(
             var pending = previous?.pending
             val seen = history.firstSeenAt.asSequence().filter { it.value < page }.mapTo(hashSetOf()) { it.key }
             val cards = mutableListOf<SearchResponse>()
+            val categories = hashSetOf<String>()
             val genre = lang in listOf("ru", "en") && Translation.searchAliases(query).isNotEmpty()
             val expandSparse = requiresListingReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
             var limit = if (page == 1 && !expandSparse) 1 else MAX_UPSTREAM_PAGES_PER_EXPANSION
@@ -884,6 +891,7 @@ class ReliableProvider(
                 if (pending != null) candidates = pending else {
                     if (!canFetch || limit == 0) break
                     history.reviewRank = emptyMap()
+                    history.categoryKeys = emptySet()
                     val first = if (nextSourcePage == 1) {
                         val continuation = completedFirst ?: finishFirstSearch(history, listingDeadline - 2_000_000_000L)
                         completedFirst = null
@@ -904,7 +912,7 @@ class ReliableProvider(
                     canFetch = !completeBatch || result.hasNext
                     if (completeBatch) nextSourcePage++
                     limit--
-                    candidates = SearchCandidates(distinctListings(result.items), history.reviewRank)
+                    candidates = SearchCandidates(distinctListings(result.items), history.reviewRank, history.categoryKeys)
                 }
                 val budget = if (requiresListingReview) REQUIRED_SEARCH_REVIEW_BUDGET_MS else SEARCH_REVIEW_BUDGET_MS
                 val reviewDeadline = followUp ?: deadline ?: minOf(
@@ -946,7 +954,11 @@ class ReliableProvider(
                 cards += checked
                 if (sparseBDSM && cards.size in 1..2) startSimilar(cards)
                 else if (similarTasks.isNotEmpty()) similarTasks.values.forEach { it.cancel() }
-                checked.forEach { seen.addAll(listingKeys(it)) }
+                for (card in checked) {
+                    val key = searchKey(card)
+                    if (key in candidates.categoryKeys) categories += key
+                    seen.addAll(listingKeys(card))
+                }
                 val sparse = (sparseBDSM && cards.size in 1 until minimum) || (fillStrict && cards.size < minimum)
                 val canFillSparsePage = sparse && (pending != null || canFetch) &&
                     sparseDeadline?.let { remainingMillis(it) > 0 } != false
@@ -956,6 +968,7 @@ class ReliableProvider(
             }
 
             early.values.forEach { it.cancel() }
+            if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
             val matches = cards.filter { isListable(it.url) }
             val related = if (sparseBDSM && matches.size in 1..2) {
                 startSimilar(matches)

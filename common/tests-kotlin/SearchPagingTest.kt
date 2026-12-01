@@ -1,9 +1,13 @@
 package com.cloudextensions.russian
 
+import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.mainPageOf
+import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
@@ -305,14 +309,20 @@ internal fun testSparseProviderFillsFromNextSourcePage() = runBlocking {
     val source = object : MainAPI(), SearchPolicy {
         override val translateQueries = false
         override val requiresListingReview = true
+        override var lang = "en"
+        override var mainUrl = origin
+        override val mainPage = mainPageOf("/category/mystery/" to "Mystery")
+
+        private fun card(id: Int) = newMovieSearchResponse("Video $id", "$origin/$id", TvType.NSFW) {
+            posterUrl = poster.toURI().toString()
+        }
+
+        override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse =
+            newHomePageResponse(request.name, listOf(card(1), card(9)), hasNext = false)
 
         override suspend fun search(query: String, page: Int): SearchResponseList {
             val ids = if (page == 1) listOf(1, 2, 3) else (4..8).toList()
-            return newSearchResponseList(ids.map { id ->
-                newMovieSearchResponse("Video $id", "$origin/$id", TvType.NSFW) {
-                    posterUrl = poster.toURI().toString()
-                }
-            }, page == 1)
+            return newSearchResponseList(ids.map(::card), page == 1)
         }
 
         override suspend fun load(url: String): LoadResponse {
@@ -323,8 +333,8 @@ internal fun testSparseProviderFillsFromNextSourcePage() = runBlocking {
         }
     }
     try {
-        val results = ReliableProvider(source, "HurtSex").search("1", 1).items
-        check(results.map { it.url.substringAfterLast('/').toInt() } == listOf(1, 4, 5, 6, 7, 8))
+        val results = ReliableProvider(source, "HurtSex").search("mystery", 1).items
+        check(results.map { it.url.substringAfterLast('/').toInt() } == listOf(1, 4, 5, 6, 7, 8, 9))
     } finally {
         poster.delete()
     }
