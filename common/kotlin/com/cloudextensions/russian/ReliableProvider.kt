@@ -46,7 +46,7 @@ private const val LISTING_TIMEOUT_MS = 22_000L
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2",
-    "RoughXXXTube", "XHamster", "NoodleMagazine", "TubeBDSM",
+    "RoughXXXTube", "XHamster", "NoodleMagazine", "TubeBDSM", "TubeSafari",
 )
 private const val FIRST_PAGE_TARGET_MS = 3_000L
 private const val FIRST_PAGE_MERGE_MS = 1_700L
@@ -78,6 +78,10 @@ class ReliableProvider(
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
+    private val aggregateSearch get() = providerId == "TubeBDSM" || providerId == "TubeSafari"
+    private suspend fun <T> aggregateCatalogue(block: suspend () -> T): T =
+        if (aggregateSearch) Network.catalogue(block) else block()
+
     private val searchMetadataSource get() = source as? SearchMetadataSource ?: (source as? AdaptedProvider)?.searchMetadataSource
 
     private fun accepts(title: String, tags: List<String>, description: String? = null) =
@@ -274,6 +278,7 @@ class ReliableProvider(
                         val reader = searchMetadataSource
                         if (reader != null) {
                             val meta = if (home && reader is RussianProvider) reader.homeMetadata(card.url)
+                                else if (!home) aggregateCatalogue { reader.searchMetadata(card.url) }
                                 else reader.searchMetadata(card.url)
                             Review(accepts(meta.title, meta.tags + Metadata.cardTags(card.url), meta.description), null, meta.title)
                         } else {
@@ -477,7 +482,7 @@ class ReliableProvider(
     ): SearchResponseList {
         data class Batch(val term: String, val response: SearchResponseList?, val error: Exception? = null)
         suspend fun branch(term: String): Batch = try {
-            val response = source.search(term, page)
+            val response = aggregateCatalogue { source.search(term, page) }
             if (response != null) {
                 onListing(response, term == query)
                 val first = response.items.asSequence()
@@ -565,7 +570,7 @@ class ReliableProvider(
             sections.filter { page <= (history.taxonomyEnds[it.path] ?: Int.MAX_VALUE) }.map { section ->
                 async {
                     val response = RequestLimits.optional(TAXONOMY_PAGE_TIMEOUT_MS) {
-                        if (native != null) native.taxonomySearch(section, page)
+                        if (native != null) aggregateCatalogue { native.taxonomySearch(section, page) }
                         else {
                             (source as? NoodlePosterSource)?.searchCategoryPage(section.path, page)
                                 ?: source.getMainPage(page, MainPageRequest(section.name, section.path, false))?.let { home ->
@@ -666,7 +671,7 @@ class ReliableProvider(
             }
         }
         val mergeBudget = when (providerId) {
-            "RoughXXXTube", "TubeBDSM" -> 800L
+            "RoughXXXTube", "TubeBDSM", "TubeSafari" -> 800L
             else -> FIRST_PAGE_MERGE_MS
         }
         withTimeoutOrNull(mergeBudget) { combined.await() }?.let { return@coroutineScope FirstSearchBatch(it) }
@@ -828,7 +833,7 @@ class ReliableProvider(
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
                 var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early, firstPage = page == 1)
-                if ((checked.isEmpty() || providerId == "TubeBDSM" && checked.size < SEARCH_PAGE_MINIMUM) &&
+                if ((checked.isEmpty() || aggregateSearch && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
                     useFastBudget = false
