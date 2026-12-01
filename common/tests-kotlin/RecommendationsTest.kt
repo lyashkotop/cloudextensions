@@ -71,6 +71,6 @@ internal fun testRecommendations() = runBlocking {
             return "$base/replacement.jpg"
         }
     }
-    val fastCard = withTimeout(2_000) { ReliableProvider(slowPoster).load("$base/item") }
+    val fastCard = withTimeout(700) { ReliableProvider(slowPoster).load("$base/item") }
     check(fastCard.posterUrl == listedPoster)
 }

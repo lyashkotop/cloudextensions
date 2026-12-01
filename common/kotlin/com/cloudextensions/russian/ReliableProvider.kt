@@ -53,6 +53,7 @@ private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "Tub
 private const val HOME_LOOKAHEAD_MS = 600L
 private const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
+private const val EXISTING_POSTER_REPAIR_MS = 250L
 private val cardPrefetchSlots = Semaphore(2)
 
 /** UI request bounds and one real preview shared by the search and detail response. */
@@ -885,9 +886,18 @@ class ReliableProvider(
 
     private fun cachedCard(key: CardKey): MovieLoadResponse? {
         val (time, card) = opened[key] ?: return null
-        if (System.nanoTime() - time > 20_000_000_000L || !isListable(key.url) ||
+        if (System.nanoTime() - time > DETAIL_MAX_AGE_NANOS || !isListable(key.url) ||
             !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)) return null
         return snapshot(card).also { fresh ->
+            Metadata.savedPoster(key.url)?.takeIf { it != fresh.posterUrl }?.let { poster ->
+                val headers = resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
+                val ready = if (poster.startsWith("file:")) runCatching { File(URI(poster)).isFile }.getOrDefault(false)
+                    else PosterRequests.confirmed(poster, headers)
+                if (ready) {
+                    fresh.posterUrl = poster
+                    fresh.posterHeaders = headers
+                }
+            }
             fresh.recommendations = card.recommendations.orEmpty().filter {
                 isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
             }
@@ -978,10 +988,11 @@ class ReliableProvider(
                 .filterNot { listingKeys(it).any(current::contains) }).take(RECOMMENDATION_LIMIT)
             var pending = emptyList<SearchResponse>()
             val checked = if (!ContentPolicy.enabled) visible else {
-                val budget = if (providerId == "XRares") 1600L else RECOMMENDATION_REVIEW_MS
-                val deadline = System.nanoTime() + budget * 1_000_000L
-                val candidates = visible.filter { savedReview(it.url) == null }.take(10)
-                val verified = withContext(Network.CacheDetail) { reviewedCards(candidates, deadline) }.associateBy(::searchKey)
+                val deadline = System.nanoTime() + RECOMMENDATION_REVIEW_MS * 1_000_000L
+                val candidates = visible.filter { savedReview(it.url) == null }
+                val verified = withContext(Network.CacheDetail) {
+                    reviewedCards(candidates.take(4), deadline)
+                }.associateBy(::searchKey)
                 pending = candidates.filter { savedReview(it.url) == null }
                 // A slow or deferred detail check must not truncate the source's list.
                 visible.filter { isListable(it.url) }.map { card -> verified[searchKey(card)] ?: card }
@@ -997,11 +1008,9 @@ class ReliableProvider(
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
             val poster = if (provider == null || ready) existing else {
-                val budget = when {
-                    existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers) -> 1600L
-                    provider is NoodlePosterSource -> 300L
-                    else -> 900L
-                }
+                val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
+                if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
+                val budget = if (needsReplacement) 1600L else EXISTING_POSTER_REPAIR_MS
                 resolvePoster(provider, url, existing, headers, timeoutMs = budget)?.takeUnless {
                     PosterRequests.knownUnavailable(it, headers)
                 } ?: existing.also {
