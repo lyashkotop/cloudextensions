@@ -106,6 +106,7 @@ object ContentPolicy {
         "BDSMStreak" to setOf("cbt", "femdom", "cbtfemdom"),
         "BDSMX" to setOf("femdom"),
         "BoundHub" to setOf("gags"),
+        "Strip2" to setOf("дрока члена", "дрочка члена"),
     )
     private val blockedDescription = Regex("""(?iu)(?<![\p{L}\p{N}])hentai(?![\p{L}\p{N}])""")
     fun accepts(title: String, tags: List<String> = emptyList(), description: String? = null, source: String? = null): Boolean {

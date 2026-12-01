@@ -21,6 +21,10 @@ fun main(args:Array<String>) {
     verify(ContentPolicy.accepts("High-heels in the title") &&
         !ContentPolicy.accepts("Example video", listOf("high-heels")) &&
         !ContentPolicy.accepts("Example video", listOf("High Heels")), "high-heels is blocked in tags only")
+    verify(!ContentPolicy.accepts("Example video", listOf("Дрочка  члена"), source = "Strip2") &&
+        !ContentPolicy.accepts("Example video", listOf("дрока члена"), source = "Strip2") &&
+        ContentPolicy.accepts("Дрочка члена", source = "Strip2") &&
+        ContentPolicy.accepts("Example video", listOf("дрочка члена"), source = "ThisVid"), "Strip2 blocks both spellings in tags only")
     verify(!ContentPolicy.accepts("A video", listOf("PEE")) &&
         ContentPolicy.accepts("Pee in a title", listOf("peeking")), "pee matches only complete words in tags")
     verify(!ContentPolicy.accepts("A video", listOf("PornStar"), source = "EPorner") &&

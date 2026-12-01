@@ -37,6 +37,7 @@ class PornoRussiaProvider : RussianProvider(
         tagSelector = ".video-container p.video-categories a[href^=/c/]",
         durationSelector = ".video-info span:has(.icon-duration) b",
         related = ".container > .thumbs",
+        searchSections = listOf(Section("Голая", "/c/golye.html")),
         sections = listOf(
             Section("Домашнее", "/c/domashnee-porno.html"),
             Section("БДСМ", "/c/bdsm.html"),
