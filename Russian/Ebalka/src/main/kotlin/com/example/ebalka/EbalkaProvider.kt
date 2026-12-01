@@ -3,7 +3,6 @@ package com.example.ebalka
 import com.cloudextensions.russian.*
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.HomePageResponse
-import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.SearchResponse
@@ -26,6 +25,7 @@ private const val DEFAULT_RUSSIAN_HOST = "29ebalka.ru.actor"
 class EbalkaProvider: RussianProvider(SiteSpec(
     id="Ebalka", title="Ebalka", origin="https://$DEFAULT_RUSSIAN_HOST",
     cards=".card_video", link="a[href]", titleSelector=".card__title", searchMode="get",
+    searchContainer="#list_videos_videos_list_search_result",
     tagSelector=".video__tags-container a", descriptionSelector=".video__description", related="#list_videos_related_videos",
     detailTitleSelector="h1.video__title", titleLanguage="ru",
     sections=listOf(
@@ -64,7 +64,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
 )) {
     private val englishHost = "www.fuckingbear.com"
     private val russianHost = Regex("""(?:[0-9]*ebalka|ebalka[0-9]+)\.ru\.actor""")
-    private val mirrors = listOf(DEFAULT_RUSSIAN_HOST, "1ebalka.ru.actor", "ebalka1.ru.actor")
+    private val mirrors = listOf(DEFAULT_RUSSIAN_HOST, "39ebalka.ru.actor", "1ebalka.ru.actor", "ebalka1.ru.actor")
     @Volatile private var catalogueHost: String? = null
     private val russianText = Regex("[А-Яа-яЁё]")
 
@@ -80,9 +80,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     override suspend fun page(request: PageRequest): Document {
         val url = request.url.toHttpUrlOrNull() ?: return super.page(request)
         val target = russianVideoUrl(url) ?: url
-        if (target != url) {
-            return RequestLimits.optional(2800) { russianPage(request, target) } ?: super.page(request)
-        }
+        if (russianHost.matches(target.host) && videoId(target) != null) return videoPage(request, target)
         if (russianHost.matches(target.host)) {
             if (target.pathSegments.firstOrNull() != "latest-videos") return russianPage(request, target)
             val russian = RequestLimits.optional(3500) { russianPage(request, target) }
@@ -96,6 +94,30 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         if (english != null && english.attr("data-response-code") != "404") return english
         val host = mainUrl.toHttpUrlOrNull()?.host?.takeIf(russianHost::matches) ?: DEFAULT_RUSSIAN_HOST
         return russianPage(request, url.newBuilder().host(host).build())
+    }
+
+    private suspend fun videoPage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
+        val id = checkNotNull(videoId(target))
+        val english = target.newBuilder().host(englishHost).setPathSegment(0, "video").query(null).build()
+        val russian = async { RequestLimits.optional(1450) { russianPage(request, target) } }
+        val fallback = async {
+            delay(175)
+            RequestLimits.optional(3300) {
+                val document = Network.page(request.copy(url = english.toString()), "https://$englishHost/")
+                val actual = document.baseUri().toHttpUrlOrNull()
+                document.takeIf {
+                    actual?.host == englishHost && actual.pathSegments.firstOrNull() == "video" &&
+                        actual.pathSegments.getOrNull(1) == id && it.selectFirst("h1.video__title") != null
+                }
+            }
+        }
+        val document = russian.await()
+        if (document != null && document.attr("data-response-code") !in setOf("404", "410")) {
+            fallback.cancel()
+            return@coroutineScope document
+        }
+        fallback.await() ?: document
+            ?: throw ErrorLoadingException("Ebalka: ни один адрес не открыл этот ролик.")
     }
 
     private suspend fun requestMirror(request: PageRequest, url: HttpUrl, host: String): Document? {
@@ -113,6 +135,14 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             document.selectFirst("h1.video__title") != null
     }
 
+    override fun isSearchResult(document: Document, route: PageRequest): Boolean {
+        val requested = route.url.toHttpUrlOrNull() ?: return false
+        val actual = document.baseUri().toHttpUrlOrNull() ?: return false
+        val term = requested.queryParameter("q") ?: return true
+        return (russianHost.matches(actual.host) || actual.host == englishHost) &&
+            actual.encodedPath.trimEnd('/') == "/search" && actual.queryParameter("q") == term
+    }
+
     private suspend fun russianPage(request: PageRequest, url: HttpUrl): Document = coroutineScope {
         val path = url.encodedPath.trimEnd('/')
         val video = videoId(url)
@@ -120,7 +150,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val replies = Channel<Document?>(hosts.size)
         val requests = hosts.mapIndexed { index, host ->
             launch {
-                if (index > 0) delay(index * 180L)
+                if (index > 0) delay(index * 125L)
                 replies.send(requestMirror(request, url, host))
             }
         }
@@ -130,15 +160,15 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 val document = replies.receive() ?: return@repeat
                 val actual = document.baseUri().toHttpUrlOrNull() ?: return@repeat
                 if (!russianHost.matches(actual.host)) return@repeat
+                if (document.attr("data-response-code") in setOf("404", "410")) {
+                    if (request.allowNotFound && actual.encodedPath.trimEnd('/') == path) missing = document
+                    return@repeat
+                }
                 if (video != null) {
                     if (!isRequestedVideo(document, video)) return@repeat
                 } else {
                     if (actual.encodedPath.trimEnd('/') != path ||
                         actual.queryParameter("q") != url.queryParameter("q")) return@repeat
-                    if (document.attr("data-response-code") in setOf("404", "410") && request.allowNotFound) {
-                        missing = document
-                        return@repeat
-                    }
                     if (document.selectFirst("html[lang=ru]") == null) return@repeat
                     catalogueHost = actual.host
                 }
@@ -209,8 +239,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             }
             detail.copy(
                 title = title.await() ?: detail.title,
-                description = description.await().orEmpty(),
-                tags = (nativeTags + tags.await()).distinct(),
+                description = description.await() ?: detail.description,
+                tags = (nativeTags + tags.await().ifEmpty { foreignTags }).distinct(),
             )
         }
     }
@@ -218,39 +248,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     private suspend fun russianMetadata(text: String): String? = when {
         text.isBlank() -> null
         russianText.containsMatchIn(text) -> text
-        else -> RequestLimits.optional(3600) { Translation.text(text, "ru") }
-    }
-
-    override suspend fun load(url: String): LoadResponse {
-        val address = url.toHttpUrlOrNull() ?: return super.load(url)
-        val target = russianVideoUrl(address) ?: address
-        val id = videoId(target)?.takeIf { russianHost.matches(target.host) } ?: return super.load(url)
-        val document = if (address == target) openCard(target, id) else {
-            RequestLimits.optional(2800) { openCard(target, id) } ?: super.page(PageRequest(url))
-        }
-        return loadDocument(url, document)
-    }
-
-    private suspend fun openCard(url: HttpUrl, id: String): Document = coroutineScope {
-        val knownHost = url.host.takeUnless { it in mirrors }
-        val hosts = (listOfNotNull(catalogueHost, knownHost) + mirrors + url.host).distinct()
-        val replies = Channel<Document?>(hosts.size)
-        val request = PageRequest(url.toString())
-        val attempts = hosts.mapIndexed { index, host ->
-            launch {
-                // Give the preferred address a head start and stop the other requests once one succeeds.
-                if (index > 0) delay(index * 125L)
-                replies.send(requestMirror(request, url, host)?.takeIf { isRequestedVideo(it, id) })
-            }
-        }
-        try {
-            repeat(hosts.size) {
-                replies.receive()?.let { return@coroutineScope it }
-            }
-            throw ErrorLoadingException("Ebalka: русские зеркала сейчас не открывают этот ролик.")
-        } finally {
-            attempts.forEach { it.cancel() }
-        }
+        else -> RequestLimits.optional(1250) { Translation.text(text, "ru") }
     }
 
     override suspend fun loadLinks(

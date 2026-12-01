@@ -258,9 +258,17 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
             }
         }
         if(result.isEmpty()) {
-            // A real source search for one declared tag is the fallback. Never use unrelated trending cards.
-            val tag=detail.tags.firstOrNull { ContentPolicy.accepts(it) }
-            if(tag!=null)try { add(fetchSearchPage(searchRequest(tag)).cards) }catch(e:CancellationException){throw e}catch(_:Exception){}
+            val count = if (spec.id in recommendFromSearch) 3 else 1
+            val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(count)
+                .ifEmpty { listOf(detail.title).filter { count > 1 && it.count(Char::isLetter) >= 8 && ContentPolicy.accepts(it) } }
+            val batches = coroutineScope {
+                terms.map { term ->
+                    async {
+                        RequestLimits.optional(if (count > 1) 800 else 950) { fetchSearchPage(searchRequest(term)).cards }.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            batches.forEach(::add)
         }
         return result.values.map(::response)
     }

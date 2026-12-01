@@ -7,6 +7,7 @@ import org.jsoup.nodes.Document
 import java.net.URI
 import java.util.Collections
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -164,10 +165,34 @@ internal object NoodlePosters {
         // Keep the listing size when it works. Check the alternatives together so a slow CDN
         // cannot consume the entire budget before a valid cover is tried.
         val quickCheck = fastHome && poster != null && imageSources(poster).size == 1 && saved == null
-        verified(listOfNotNull(poster) + saved?.images.orEmpty(), if (quickCheck) 700 else 1200)?.let { return it }
-        val declared = saved ?: RequestLimits.optional(1800) { remember(url, source.posterPage(url)) }
-        verified(declared?.images.orEmpty())?.let { return it }
-        if (declared != null && ImagePrefetch.cacheDirectory() != null) coroutineScope {
+        val declared = coroutineScope {
+            val detail = if (saved == null && !quickCheck) async {
+                RequestLimits.optional(1800) { remember(url, source.posterPage(url)) }
+            } else null
+            verified(listOfNotNull(poster) + saved?.images.orEmpty(), if (quickCheck) 700 else 900)?.let {
+                detail?.cancel()
+                return@coroutineScope it to saved
+            }
+            null to (saved ?: detail?.await() ?: if (quickCheck) RequestLimits.optional(1800) {
+                remember(url, source.posterPage(url))
+            } else null)
+        }.let { (image, candidates) ->
+            if (image != null) return image
+            candidates
+        }
+        // A broken image host should not delay the frame from a separately working video CDN.
+        return coroutineScope {
+            val alternative = async { verified(declared?.images.orEmpty(), 850) }
+            val screenshot = if (declared != null && ImagePrefetch.cacheDirectory() != null) async {
+                fromPlayer(url, declared, headers, source.posterPlaybackReferer)
+            } else null
+            alternative.await()?.also { screenshot?.cancel() } ?: screenshot?.await() ?: slowOriginal ?: poster
+        }
+    }
+
+    private suspend fun fromPlayer(
+        url: String, declared: Candidates, headers: Map<String, String>, referer: String,
+    ): String? = coroutineScope {
             val results = Channel<String?>(2)
             val track = launch { results.send(RequestLimits.optional(1700) {
                 val trackUrl = declared.track ?: return@optional null
@@ -177,7 +202,7 @@ internal object NoodlePosters {
             }) }
             val frame = launch { results.send(RequestLimits.optional(4000) {
                 if (declared.videos.isEmpty()) null
-                else StoryboardPosters.fromVideo(url, declared.videos, source.posterPlaybackReferer)
+                else StoryboardPosters.fromVideo(url, declared.videos, referer)
             }) }
             try {
                 results.receive() ?: results.receive()
@@ -185,7 +210,5 @@ internal object NoodlePosters {
                 track.cancel()
                 frame.cancel()
             }
-        }?.let { return it }
-        return slowOriginal ?: poster
     }
 }

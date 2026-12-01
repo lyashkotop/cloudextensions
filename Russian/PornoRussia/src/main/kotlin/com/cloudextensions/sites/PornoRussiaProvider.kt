@@ -100,7 +100,7 @@ class PornoRussiaProvider : RussianProvider(
                 launch {
                     val url = mainUrl.toHttpUrl().newBuilder().encodedPath(path).build()
                     val document = RequestLimits.optional(budget) {
-                        super.page(request.copy(url = url.toString(), allowNotFound = true))
+                        Network.cataloguePage(request.copy(url = url.toString(), allowNotFound = true), mainUrl)
                     }
                     replies.send(path to document)
                 }

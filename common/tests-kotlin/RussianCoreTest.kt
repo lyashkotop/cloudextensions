@@ -30,9 +30,9 @@ fun main(args:Array<String>) {
     verify(!ContentPolicy.accepts("A video", listOf("PornStar"), source = "EPorner") &&
         ContentPolicy.accepts("Pornstar", source = "EPorner") &&
         ContentPolicy.accepts("A video", listOf("Pornstar"), source = "TubeSafari"), "pornstar is an EPorner tag rule")
-    verify(!ContentPolicy.accepts("A video", listOf("Видео  HD"), source = "XHamster") &&
-        ContentPolicy.accepts("Видео HD", source = "XHamster") &&
-        ContentPolicy.accepts("Lesbians", listOf("Видео HD"), source = "XHamster"), "xHamster applies its tag rule with the existing exception")
+    verify(ContentPolicy.accepts("A video", listOf("Видео  HD"), source = "XHamster") &&
+        !ContentPolicy.accepts("A video", listOf("Видео HD", "scat"), source = "XHamster"),
+        "xHamster allows HD while keeping the general tag filter")
     verify(!ContentPolicy.accepts("A sample", listOf("PIERCED-COCK")) &&
         ContentPolicy.accepts("Pierced cock in a title"), "pierced cock is blocked in tags only")
     verify(!ContentPolicy.accepts("Sample", listOf("#Gags"), source = "BoundHub") &&

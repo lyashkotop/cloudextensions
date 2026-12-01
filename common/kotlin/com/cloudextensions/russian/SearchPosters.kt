@@ -30,8 +30,9 @@ internal object SearchPosters {
         deadline: Long,
         repair: suspend (MovieSearchResponse) -> MovieSearchResponse,
         defer: (MovieSearchResponse) -> Unit = {},
+        coverBudgetMs: Long? = null,
     ): List<SearchResponse> {
-        val budget = minOf(COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
+        val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
         val ready = ConcurrentHashMap<Int, SearchResponse>()
         val candidates = items.take(CANDIDATES)

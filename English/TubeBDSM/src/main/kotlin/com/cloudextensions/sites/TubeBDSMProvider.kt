@@ -76,45 +76,38 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   requirePublicVideo(document)
   return AggregatorPages.detail(document, spec)
  }
- override suspend fun load(url:String):LoadResponse {
+ override suspend fun load(url:String):LoadResponse = coroutineScope {
   val page = super.page(russian(canonicalPartnerRequest(PageRequest(url))))
-  var document = RequestLimits.optional(4200) { AbxxxMetadata.enrich(page, includeRelated = true) } ?: page
+  val enrichment = async { RequestLimits.optional(2100) { AbxxxMetadata.enrich(page, includeRelated = true) } }
+  val target = native(page.baseUri())
+  val available = readMetadata(page)
+  val needsDetails = available.tags.isEmpty() || available.description.isBlank() ||
+   available.duration.isBlank() || AggregatorPages.related(page, spec).isEmpty()
+  val partner = if (target == null || !needsDetails) null else async {
+   try { withTimeoutOrNull(1600) { target.load(page.baseUri()) } }
+   catch(e:CancellationException){throw e}
+   catch(e:ErrorLoadingException){if(Regex("(?iu)скрыто фильтром|hidden by category filter|приватн|private video").containsMatchIn(e.message.orEmpty()))throw e else null}
+   catch(_:Exception){null}
+   catch(_:LinkageError){null}
+  }
+  var document = enrichment.await() ?: page
   val listingTitle = Metadata.title(url, emptyList(), language = spec.titleLanguage)
   if (readMetadata(document).title.isBlank() && Metadata.usableDetailTitle(listingTitle)) {
    document = document.clone().also { it.body().prependElement("h1").text(listingTitle) }
   }
   val listingPoster=Metadata.savedPoster(url)
   val result=loadDocument(url, document)
-  val target=native(document.baseUri())
-  val needsDetails = result.tags.isNullOrEmpty() || result.plot.isNullOrBlank() ||
-   result.duration == null || result.recommendations.isNullOrEmpty()
-  val extra=if(target==null || !needsDetails)null else try{withTimeoutOrNull(2300){target.load(document.baseUri())}}
-   catch(e:CancellationException){throw e}catch(e:ErrorLoadingException){if(Regex("(?iu)скрыто фильтром|hidden by category filter|приватн|private video").containsMatchIn(e.message.orEmpty()))throw e else null}catch(_:Exception){null}
-   catch(_:LinkageError){null}
+  val extra=partner?.await()
   if(extra!=null){
    if(result.plot.isNullOrBlank())result.plot=Metadata.description(extra.plot,result.name)
    result.tags=(result.tags.orEmpty()+extra.tags.orEmpty()).distinctBy{it.lowercase()}
    if(result.duration==null)result.duration=extra.duration
    if(result.recommendations.isNullOrEmpty())result.recommendations=extra.recommendations
   }
-  if (result.recommendations.isNullOrEmpty()) {
-   result.recommendations = RequestLimits.optional(950) { relatedBySearch(result, url, document.baseUri()) }.orEmpty()
-  }
   val fromListing=URI(url).host==URI(mainUrl).host && listingPoster!=null && result.posterUrl==listingPoster
   if(result is MovieLoadResponse)result.posterHeaders=Network.imageHeaders(result.posterUrl,if(fromListing)mainUrl else document.baseUri())
-  return result
+  result
  }
- private suspend fun relatedBySearch(detail: LoadResponse, original: String, sourceUrl: String): List<SearchResponse> =
-  coroutineScope {
-   val current = setOf(Metadata.catalogueKey(spec.id, original), Metadata.catalogueKey(spec.id, sourceUrl))
-   val terms = detail.tags.orEmpty().filter { ContentPolicy.accepts(it) }.distinctBy { it.lowercase() }.take(3)
-    .ifEmpty { listOf(detail.name).filter { it.count(Char::isLetter) >= 8 && ContentPolicy.accepts(it) } }
-   val matches = terms.map { term ->
-    async { RequestLimits.optional(3500) { search(term, 1).items }.orEmpty() }
-   }.awaitAll().flatten()
-   matches.distinctBy { Metadata.catalogueKey(spec.id, it.url) }
-    .filterNot { Metadata.catalogueKey(spec.id, it.url) in current }
-  }
  override suspend fun loadLinks(data:String,isCasting:Boolean,subtitleCallback:(SubtitleFile)->Unit,callback:(ExtractorLink)->Unit):Boolean {
   val request = russian(canonicalPartnerRequest(PageRequest(data)))
   val document = super.page(request)

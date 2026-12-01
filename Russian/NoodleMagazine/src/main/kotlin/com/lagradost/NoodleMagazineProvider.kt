@@ -240,10 +240,18 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         rememberNoodlePosters(url, page)
         if(detail.title.isBlank())throw ErrorLoadingException("Video title is missing")
         if(!ContentPolicy.accepts(detail.title,detail.tags))throw ErrorLoadingException("Video hidden by category filter")
-        val relatedBlock = page.selectFirst("#list_videos") ?: page
-        var related = NoodleCatalogue.distinct(Metadata.cards(relatedBlock, spec.copy(cards = "div.item")).map(::response), url)
-        if(related.isEmpty())detail.tags.firstOrNull{ContentPolicy.accepts(it)}?.let{tag->
-            try{related=NoodleCatalogue.distinct(RequestLimits.optional(950) { results(tag, 1) }.orEmpty(), url)}catch(e:CancellationException){throw e}catch(_:Exception){}
+        val relatedBlock = page.selectFirst("#list_videos_related_videos_items, #list_videos")
+        var related = NoodleCatalogue.distinct(
+            relatedBlock?.let { Metadata.cards(it, spec.copy(cards = "div.item")).map(::response) }.orEmpty(), url,
+        )
+        if (related.isEmpty()) {
+            val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(2)
+                .ifEmpty { listOf(detail.title).filter { it.count(Char::isLetter) >= 8 } }
+            related = coroutineScope {
+                val matches = terms.map { tag -> async { RequestLimits.optional(950) { results(tag, 1) }.orEmpty() } }
+                    .awaitAll().flatten()
+                NoodleCatalogue.distinct(matches, url)
+            }
         }
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url){
             posterUrl=detail.poster;posterHeaders=Network.headers(referer(url));plot=Metadata.plot(detail).replaceFirst(descriptionFooter, "").trimEnd();tags=detail.tags;recommendations=related

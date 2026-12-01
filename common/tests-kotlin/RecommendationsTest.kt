@@ -49,7 +49,9 @@ internal fun testRecommendations() = runBlocking {
             newSearchResponseList(listing((1..query.toInt()).map { "$query-match-$it" }), false)
 
         override suspend fun load(url: String) = newMovieLoadResponse("Sample clip", url, TvType.NSFW, url) {
-            recommendations = listing(listOf("1-match-1", "2-match-1", "2-match-2", "similar", "similar"))
+            if (!url.endsWith("/4-match-1")) {
+                recommendations = listing(listOf("1-match-1", "2-match-1", "2-match-2", "similar", "similar"))
+            }
         }
     }
     val bdsm = ReliableProvider(searchSource, "BdsmPorn")
@@ -59,6 +61,9 @@ internal fun testRecommendations() = runBlocking {
     check(ids(bdsm.search("2", 1).items) == listOf("2-match-1", "2-match-2", "1-match-1", "similar"))
     check(ids(other.search("2", 1).items) == listOf("2-match-1", "2-match-2"))
     check(ids(bdsm.search("3", 1).items) == listOf("3-match-1", "3-match-2", "3-match-3"))
+    val withFallback = ReliableProvider(searchSource, "HurtSex")
+    withFallback.search("4", 1)
+    check(ids(withFallback.load("$base/4-match-1").recommendations.orEmpty()) == listOf("4-match-2", "4-match-3", "4-match-4"))
 
     val listedPoster = "$base/poster.jpg"
     val slowPoster = object : MainAPI(), PosterSource {

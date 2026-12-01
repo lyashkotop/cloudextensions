@@ -117,7 +117,6 @@ object ContentPolicy {
         }
         val siteTag = when (source) {
             "EPorner" -> "pornstar"
-            "XHamster" -> "Видео HD"
             else -> null
         }
         val fields = listOf(title) + tags

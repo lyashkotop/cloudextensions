@@ -36,7 +36,7 @@ private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
-private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "TubeSafari", "XHamster")
+private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster")
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
@@ -55,6 +55,7 @@ private const val FIRST_PAGE_MERGE_MS = 1_700L
 private const val TAXONOMY_PAGE_TIMEOUT_MS = 4_500L
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
+internal val recommendFromSearch = setOf("Ebalka", "HurtSex", "NoodleMagazine", "PornVideos", "PornoRussia", "TubeBDSM")
 private const val HOME_LOOKAHEAD_MS = 600L
 private const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
@@ -983,13 +984,21 @@ class ReliableProvider(
             } else emptyList()
             similarTasks.values.forEach { it.cancel() }
             prefetchCards(matches)
-            val coverDeadline = if (useFastBudget) minOf(listingDeadline,
+            val noodleCoverBudget = if (source is NoodlePosterSource) 3_400L else null
+            val coverDeadline = if (noodleCoverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
-            val prepared = if (page == 1) SearchPosters.prepare(cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster)
+            val prepared = if (page == 1) SearchPosters.prepare(
+                cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
+            )
                 else cards.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
             ImagePrefetch.warm(related)
             val response = newSearchResponseList((prepared + related).filter { isListable(it.url) }, pending != null || canFetch)
+            if (providerId in recommendFromSearch && prepared.size > 1) {
+                synchronized(searchRecommendations) {
+                    for (card in prepared) searchRecommendations[CardKey(card.url, cacheKey.filtered)] = prepared
+                }
+            }
             if (page == 1) {
                 val first = response.items.take(SEARCH_POSTER_COUNT)
                 history.reuseFirstUntil = when {
@@ -1012,6 +1021,7 @@ class ReliableProvider(
     private data class CardKey(val url: String, val filtered: Boolean)
     private data class OpenedCard(val time: Long, val detail: MovieLoadResponse)
     private val opened = java.util.Collections.synchronizedMap(BoundedMap<CardKey, OpenedCard>(12))
+    private val searchRecommendations = java.util.Collections.synchronizedMap(BoundedMap<CardKey, List<SearchResponse>>(72))
     private val preparing = ConcurrentHashMap<CardKey, CompletableDeferred<Unit>>()
 
     private fun snapshot(card: MovieLoadResponse) =
@@ -1031,9 +1041,7 @@ class ReliableProvider(
                     fresh.posterHeaders = headers
                 }
             }
-            fresh.recommendations = card.recommendations.orEmpty().filter {
-                isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
-            }
+            fresh.recommendations = recommendationCards(key, card.recommendations.orEmpty())
         }
     }
 
@@ -1084,6 +1092,14 @@ class ReliableProvider(
 
     private val recommendationPrefetch = Semaphore(1)
 
+    private fun recommendationCards(key: CardKey, proposed: List<SearchResponse>): List<SearchResponse> {
+        val current = Metadata.catalogueKeys(providerId, key.url)
+        fun visible(cards: List<SearchResponse>) = distinctListings(cards).asSequence()
+            .filter { listingKeys(it).none(current::contains) && isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
+            .take(RECOMMENDATION_LIMIT).toList()
+        return visible(proposed).ifEmpty { visible(searchRecommendations[key].orEmpty()) }
+    }
+
     private fun prefetchRecommendations(cards: List<SearchResponse>) {
         if (cards.isEmpty() || !recommendationPrefetch.tryAcquire()) return
         detailPrefetch.launch {
@@ -1116,9 +1132,7 @@ class ReliableProvider(
         result.posterUrl=Metadata.choosePoster(url,result.posterUrl)
         val initialRecommendations = result.recommendations.orEmpty()
         val recommendations = async {
-            val current = Metadata.catalogueKeys(providerId, url)
-            val visible = distinctListings(cards(initialRecommendations, expandTitles = false, warmPosters = false)
-                .filterNot { listingKeys(it).any(current::contains) }).take(RECOMMENDATION_LIMIT)
+            val visible = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false))
             var pending = emptyList<SearchResponse>()
             val checked = if (!ContentPolicy.enabled) visible else {
                 val deadline = System.nanoTime() + RECOMMENDATION_REVIEW_MS * 1_000_000L
@@ -1130,9 +1144,16 @@ class ReliableProvider(
                 // A slow or deferred detail check must not truncate the source's list.
                 visible.filter { isListable(it.url) }.map { card -> verified[searchKey(card)] ?: card }
             }
-            if (source is PosterSource) checked.filterIsInstance<MovieSearchResponse>()
-                .filter { it.posterUrl.isNullOrBlank() }.take(3).forEach(::queuePoster)
-            checked to pending
+            val available = checked.ifEmpty { recommendationCards(key, emptyList()).map { normalizeCard(it) } }
+            val withPosters = if (source is NoodlePosterSource) {
+                SearchPosters.prepare(available.map(::cachedSearchPoster), System.nanoTime() + 950_000_000L,
+                    ::repairSearchPoster, ::queuePoster)
+            } else {
+                if (source is PosterSource) available.filterIsInstance<MovieSearchResponse>()
+                    .filter { it.posterUrl.isNullOrBlank() }.take(3).forEach(::queuePoster)
+                available
+            }
+            withPosters to pending
         }
         if(result is MovieLoadResponse) {
             val headers = Network.imageHeaders(result.posterUrl, url) + result.posterHeaders.orEmpty()
