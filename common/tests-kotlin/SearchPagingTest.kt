@@ -84,7 +84,8 @@ private class OverlappingCatalogue(private val poster: String) : MainAPI(), Sear
     }
 }
 
-private class SlowTranslationCatalogue(private val poster: String) : MainAPI() {
+private class SlowTranslationCatalogue(private val poster: String, override val requiresListingReview: Boolean = false) :
+    MainAPI(), SearchPolicy {
     override var lang = "ru"
     override var mainUrl = "https://slow-companion.example"
     val translatedCalls = java.util.concurrent.atomic.AtomicInteger()
@@ -106,7 +107,9 @@ private class SlowTranslationCatalogue(private val poster: String) : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse =
-        newMovieLoadResponse("Verified video", url, TvType.NSFW, url)
+        newMovieLoadResponse("Verified video", url, TvType.NSFW, url) {
+            if (requiresListingReview && url.substringAfterLast('/').toInt() in 3..5) tags = listOf("scat")
+        }
 }
 
 internal fun testSearchPaging() {
@@ -155,6 +158,8 @@ internal fun testSearchPaging() {
             val deferred = slowCompanion.search("подруга", 2)
             check(deferred.ids() == (6..9).toList() && !deferred.hasNext)
             check(slowCatalogue.translatedCalls.get() == 1)
+            val sparse = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString(), requiresListingReview = true), "XHamster")
+            check(sparse.search("подруга", 1).ids() == listOf(1, 2, 6, 7, 8, 9))
             val repeatSource = SlowTranslationCatalogue(poster.toURI().toString())
             val repeatSearch = ReliableProvider(repeatSource, "Vpoisk")
             check(repeatSearch.search("подруга", 1).ids() == (1..5).toList())

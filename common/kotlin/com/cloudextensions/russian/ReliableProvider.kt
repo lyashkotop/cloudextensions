@@ -933,9 +933,11 @@ class ReliableProvider(
                     useFastBudget = false
                     checked = prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
                 }
-                if (checked.isEmpty() && !completeBatch) {
+                if (!completeBatch && (checked.isEmpty() || fillStrict && checked.size < minimum)) {
                     useFastBudget = false
-                    deadline = null
+                    if (checked.isEmpty()) deadline = null
+                    cards += checked
+                    checked.forEach { seen.addAll(listingKeys(it)) }
                     limit++
                     continue
                 }
