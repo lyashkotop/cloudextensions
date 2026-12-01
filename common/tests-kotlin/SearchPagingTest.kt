@@ -83,12 +83,14 @@ private class OverlappingCatalogue(private val poster: String) : MainAPI(), Sear
 private class SlowTranslationCatalogue(private val poster: String) : MainAPI() {
     override var lang = "ru"
     override var mainUrl = "https://slow-companion.example"
+    val translatedCalls = java.util.concurrent.atomic.AtomicInteger()
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val ids = when {
             page != 1 -> IntRange.EMPTY
             query == "подруга" -> 1..5
             query == "girlfriend" -> {
+                translatedCalls.incrementAndGet()
                 delay(2_100)
                 4..9
             }
@@ -142,11 +144,19 @@ internal fun testSearchPaging() {
             check(noisy.requests.toSet() == setOf("подруга" to 1, "girlfriend" to 1))
             check(plugin.search("absent942", 1).let { it.items.isEmpty() && !it.hasNext })
 
-            val slowCompanion = ReliableProvider(SlowTranslationCatalogue(poster.toURI().toString()), "Vpoisk")
+            val slowCatalogue = SlowTranslationCatalogue(poster.toURI().toString())
+            val slowCompanion = ReliableProvider(slowCatalogue, "Vpoisk")
             val fast = slowCompanion.search("подруга", 1)
             check(fast.ids() == (1..5).toList() && fast.hasNext)
             val deferred = slowCompanion.search("подруга", 2)
             check(deferred.ids() == (6..9).toList() && !deferred.hasNext)
+            check(slowCatalogue.translatedCalls.get() == 1)
+            val repeatSource = SlowTranslationCatalogue(poster.toURI().toString())
+            val repeatSearch = ReliableProvider(repeatSource, "Vpoisk")
+            check(repeatSearch.search("подруга", 1).ids() == (1..5).toList())
+            delay(700)
+            check(repeatSearch.search("подруга", 1).ids() == (1..9).toList())
+            check(repeatSource.translatedCalls.get() == 1)
             val overlap = ReliableProvider(OverlappingCatalogue(poster.toURI().toString()), "EPorner")
             check(overlap.search("подруга", 1).items.map { it.url.substringAfterLast('/') } == listOf("primary", "translated"))
             val fastStrict = ReliableProvider(StrictCatalogue(poster.toURI().toString(), slowTail = true), "EPorner")

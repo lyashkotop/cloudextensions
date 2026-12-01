@@ -68,6 +68,28 @@ object Translation {
     private val cache = Collections.synchronizedMap(BoundedMap<String, Entry>(256))
     private val localPending = mutableSetOf<String>()
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceCooldowns = Collections.synchronizedMap(BoundedMap<String, Long>(16))
+
+    private fun serviceReady(host: String): Boolean {
+        val until = maxOf(serviceCooldowns[host] ?: 0L, shared?.getLong("cooldown.$host", 0L) ?: 0L)
+        return System.currentTimeMillis() >= until
+    }
+
+    private fun pauseService(host: String, retryAfter: String?) {
+        val seconds = retryAfter?.trim()?.toLongOrNull()?.coerceIn(1, 300) ?: 60L
+        val prefs = shared
+        synchronized(prefs ?: serviceCooldowns) {
+            val key = "cooldown.$host"
+            val until = maxOf(
+                System.currentTimeMillis() + seconds * 1000L,
+                serviceCooldowns[host] ?: 0L,
+                prefs?.getLong(key, 0L) ?: 0L,
+            )
+            serviceCooldowns[host] = until
+            prefs?.edit()?.putLong(key, until)?.apply()
+        }
+    }
+
     fun target(query: String): String? {
         val normalized=query.trim().replace(Regex("\\s+")," ")
         val words=normalized.split(' ')
@@ -188,7 +210,10 @@ object Translation {
                         "CloudExtensions/1.0 (https://github.com/lyashkotop/cloudextensions)"
                     } else Network.USER_AGENT)
                     .header("Accept", "application/json").build()
+                val host = request.url.host
+                if (!serviceReady(host)) return@optional null
                 val raw = Network.read(request, app.baseClient) { response ->
+                    if (response.code == 429) pauseService(host, response.header("Retry-After"))
                     if (response.isSuccessful) response.body?.string() else null
                 } ?: return@optional null
                 when (request.url.host) {

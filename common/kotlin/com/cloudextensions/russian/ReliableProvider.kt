@@ -436,6 +436,10 @@ class ReliableProvider(
     override suspend fun search(query:String):List<SearchResponse> = search(query,1).items
     override suspend fun quickSearch(query:String):List<SearchResponse> = search(query,1).items
     private data class FirstSearchBatch(val response: SearchResponseList, val complete: Boolean = true)
+    private data class CompletedFirstSearch(val response: SearchResponseList, val history: SearchHistory)
+
+    private val searchCompletion = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private data class SearchCandidates(
         val cards: List<SearchResponse>,
         val reviewRank: Map<String, Int>,
@@ -452,6 +456,7 @@ class ReliableProvider(
         @Volatile var reuseFirstUntil = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val pages = mutableMapOf<Int, SavedSearchPage>()
         var reviewRank: Map<String, Int> = emptyMap()
+        @Volatile var pendingFirst: Deferred<CompletedFirstSearch>? = null
         var taxonomy: List<Section>? = null
         val taxonomyEnds = mutableMapOf<String, Int>()
         val aliasEnds = mutableMapOf<String, Int>()
@@ -661,35 +666,66 @@ class ReliableProvider(
         newSearchResponseList(original?.items.orEmpty() + feeds.flatMap { it.items }, original?.hasNext == true || feeds.any { it.hasNext })
     }
 
+    private fun mergeFirstSearch(history: SearchHistory, completed: CompletedFirstSearch): SearchResponseList {
+        val branch = completed.history
+        history.reviewRank = branch.reviewRank
+        history.taxonomy = branch.taxonomy
+        history.taxonomyEnds.putAll(branch.taxonomyEnds)
+        history.aliasEnds.putAll(branch.aliasEnds)
+        return completed.response
+    }
+
     private suspend fun firstSearchBatch(
         query: String, history: SearchHistory, onListing: (SearchResponseList, Boolean) -> Unit,
-    ): FirstSearchBatch = coroutineScope {
+    ): FirstSearchBatch {
         val original = CompletableDeferred<SearchResponseList>()
-        val combined = async {
-            combinedSearch(query, 1, history) { response, isOriginal ->
-                onListing(response, isOriginal)
-                if (isOriginal) original.complete(response)
+        val forwardListings = java.util.concurrent.atomic.AtomicBoolean(true)
+        val combined = searchCompletion.async {
+            val branch = SearchHistory()
+            val response = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
+                combinedSearch(query, 1, branch) { listing, isOriginal ->
+                    if (forwardListings.get()) onListing(listing, isOriginal)
+                    if (isOriginal) original.complete(listing)
+                }
             }
+            CompletedFirstSearch(response, branch)
         }
-        val mergeBudget = when (providerId) {
-            "RoughXXXTube", "TubeBDSM", "TubeSafari" -> 800L
-            else -> FIRST_PAGE_MERGE_MS
-        }
-        withTimeoutOrNull(mergeBudget) { combined.await() }?.let { return@coroutineScope FirstSearchBatch(it) }
+        var keepRunning = false
+        try {
+            val mergeBudget = when (providerId) {
+                "RoughXXXTube", "TubeBDSM", "TubeSafari" -> 800L
+                else -> FIRST_PAGE_MERGE_MS
+            }
+            withTimeoutOrNull(mergeBudget) { combined.await() }?.let {
+                return FirstSearchBatch(mergeFirstSearch(history, it))
+            }
 
-        val (ready, full) = select<Pair<SearchResponseList?, SearchResponseList?>> {
-            combined.onAwait { null to it }
-            original.onAwait { it to null }
-        }
-        if (full != null) return@coroutineScope FirstSearchBatch(full)
-        val eligible = ready?.items.orEmpty().asSequence()
-            .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-            .distinctBy(::searchKey).take(SEARCH_PAGE_MINIMUM).count()
-        if (eligible < SEARCH_PAGE_MINIMUM) return@coroutineScope FirstSearchBatch(combined.await())
+            val (ready, full) = select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
+                combined.onAwait { null to it }
+                original.onAwait { it to null }
+            }
+            if (full != null) return FirstSearchBatch(mergeFirstSearch(history, full))
+            val eligible = ready?.items.orEmpty().asSequence()
+                .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
+                .distinctBy(::searchKey).take(SEARCH_PAGE_MINIMUM).count()
+            if (eligible < SEARCH_PAGE_MINIMUM) {
+                return FirstSearchBatch(mergeFirstSearch(history, combined.await()))
+            }
 
-        // Revisit the same source cursor on scroll and merge its translated and taxonomy branches there.
-        combined.cancel()
-        FirstSearchBatch(checkNotNull(ready), complete = false)
+            history.pendingFirst = combined
+            keepRunning = true
+            return FirstSearchBatch(checkNotNull(ready), complete = false)
+        } finally {
+            forwardListings.set(false)
+            if (!keepRunning) combined.cancel()
+        }
+    }
+
+    private suspend fun finishFirstSearch(history: SearchHistory, deadline: Long): SearchResponseList? {
+        val task = history.pendingFirst ?: return null
+        val completed = RequestLimits.optional(remainingMillis(deadline)) { task.await() }
+        if (completed != null || task.isCompleted) history.pendingFirst = null
+        return completed?.let { mergeFirstSearch(history, it) }
     }
 
     private suspend fun findSearchRecommendations(card: SearchResponse): List<SearchResponse> {
@@ -727,10 +763,13 @@ class ReliableProvider(
         val cacheKey = SearchCacheKey(Metadata.clean(query), ContentPolicy.enabled)
         val history = synchronized(searchHistory) {
             val previous = searchHistory[cacheKey]
-            if (previous != null && (page != 1 || System.nanoTime() < previous.reuseFirstUntil)) previous
+            if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
             else SearchHistory().also { searchHistory[cacheKey] = it }
         }
         history.mutex.withLock {
+            val refreshedFirst = if (page == 1 && history.pendingFirst?.isCompleted == true && 2 !in history.pages) {
+                finishFirstSearch(history, listingDeadline)?.also { history.pages.remove(1) }
+            } else null
             history.pages[page]?.let {
                 val saved = it.response
                 val fresh = saved.items.filter { card ->
@@ -759,6 +798,7 @@ class ReliableProvider(
             var deadline: Long? = null
             var sparseDeadline: Long? = null
             var completeBatch = true
+            var completedFirst = refreshedFirst
             var useFastBudget = quickFirstPage
             val early = ConcurrentHashMap<String, Deferred<Review?>>()
             val searchScope = CoroutineScope(coroutineContext)
@@ -804,8 +844,14 @@ class ReliableProvider(
                 if (pending != null) candidates = pending else {
                     if (!canFetch || limit == 0) break
                     history.reviewRank = emptyMap()
-                    val first = if (useFastBudget && nextSourcePage == 1 && deadline == null) {
-                        firstSearchBatch(query, history, ::prepareLeadingCards)
+                    val first = if (nextSourcePage == 1) {
+                        val continuation = completedFirst ?: finishFirstSearch(history, listingDeadline - 2_000_000_000L)
+                        completedFirst = null
+                        when {
+                            continuation != null -> FirstSearchBatch(continuation)
+                            useFastBudget && deadline == null -> firstSearchBatch(query, history, ::prepareLeadingCards)
+                            else -> null
+                        }
                     } else null
                     val fetchDeadline = followUp ?: deadline
                     val result = first?.response ?: if (fetchDeadline == null) {
@@ -893,6 +939,7 @@ class ReliableProvider(
                 val first = response.items.take(SEARCH_POSTER_COUNT)
                 history.reuseFirstUntil = when {
                     first.isEmpty() || cacheKey.filtered != ContentPolicy.enabled -> 0L
+                    history.pendingFirst != null -> System.nanoTime() + SEARCH_CACHE_NANOS
                     first.all(SearchPosters::confirmed) -> System.nanoTime() + VERIFIED_SEARCH_CACHE_NANOS
                     else -> System.nanoTime() + SEARCH_CACHE_NANOS
                 }

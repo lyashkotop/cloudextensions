@@ -11,10 +11,17 @@ import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
 import com.cloudextensions.russian.Translation
 import com.cloudextensions.russian.VideoDetail
+import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.cloudextensions.russian.ContentPolicy
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -94,8 +101,40 @@ class DomashkaProvider : RussianProvider(
         searchSections = domashkaCategories,
     ),
 ), PosterSource {
-    override suspend fun getMainPage(page: Int, request: MainPageRequest) =
+    private data class HomeKey(val path: String, val filtered: Boolean)
+    private data class SavedHome(val created: Long, val response: HomePageResponse)
+    private val homeCache = ConcurrentHashMap<HomeKey, SavedHome>()
+    private val refreshing = ConcurrentHashMap.newKeySet<HomeKey>()
+    private val homeRefresh = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        if (page != 1 || spec.sections.none { it.path == request.data }) return readHome(page, request)
+        val key = HomeKey(request.data, ContentPolicy.enabled)
+        val cached = homeCache[key]
+        val age = cached?.let { System.nanoTime() - it.created }
+        if (cached != null && age != null && age < 300_000_000_000L) {
+            if (age >= 30_000_000_000L && refreshing.add(key)) {
+                homeRefresh.launch {
+                    try {
+                        RequestLimits.optional(8_000) { readHome(1, request) }?.let { saveHome(key, it) }
+                    } finally {
+                        refreshing.remove(key)
+                    }
+                }
+            }
+            return cached.response
+        }
+        return readHome(1, request).also { saveHome(key, it) }
+    }
+
+    private suspend fun readHome(page: Int, request: MainPageRequest): HomePageResponse =
         withContext(DomashkaHome) { super.getMainPage(page, request) }
+
+    private fun saveHome(key: HomeKey, response: HomePageResponse) {
+        if (ContentPolicy.enabled == key.filtered && response.items.any { it.list.isNotEmpty() }) {
+            homeCache[key] = SavedHome(System.nanoTime(), response)
+        }
+    }
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())
