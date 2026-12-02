@@ -1218,8 +1218,10 @@ class ReliableProvider(
         val recommendations = async {
             val visible = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false))
             if (providerId == "Strip2" && ContentPolicy.enabled) {
-                val deadline = System.nanoTime() + 1_500_000_000L
-                val verified = withContext(Network.CacheDetail) { reviewedCards(visible, deadline, returnAfter = 6) }
+                val deadline = System.nanoTime() + 3_800_000_000L
+                val verified = withContext(Network.CacheDetail) {
+                    Network.catalogue { reviewedCards(visible, deadline, returnAfter = 6) }
+                }
                 return@async verified to emptyList()
             }
             var pending = emptyList<SearchResponse>()
