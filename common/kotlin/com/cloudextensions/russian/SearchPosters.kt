@@ -21,7 +21,7 @@ internal object SearchPosters {
     private const val DECODE_BUDGET_MS = 550L
 
     suspend fun precheck(items: List<SearchResponse>) = coroutineScope {
-        items.take(VISIBLE).map { card -> async { verify(card, decode = false) } }.awaitAll()
+        items.map { card -> async { verify(card, decode = false) } }.awaitAll()
         Unit
     }
 
@@ -32,12 +32,13 @@ internal object SearchPosters {
         defer: (MovieSearchResponse) -> Unit = {},
         coverBudgetMs: Long? = null,
         preserveOrder: Boolean = false,
+        visible: Int = VISIBLE,
     ): List<SearchResponse> {
         val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
         val ready = ConcurrentHashMap<Int, SearchResponse>()
         val candidates = items.take(CANDIDATES)
-        val leading = minOf(VISIBLE, candidates.size)
+        val leading = minOf(visible, candidates.size)
 
         withTimeoutOrNull(budget) {
             coroutineScope {
@@ -56,9 +57,9 @@ internal object SearchPosters {
                 val backup = async {
                     if (preserveOrder || candidates.size <= leading) return@async
                     delay(300)
-                    for (start in leading until candidates.size step VISIBLE) {
+                    for (start in leading until candidates.size step visible) {
                         if ((0 until leading).all(ready::containsKey)) break
-                        (start until minOf(start + VISIBLE, candidates.size)).map { index ->
+                        (start until minOf(start + visible, candidates.size)).map { index ->
                             async {
                                 if (verify(candidates[index], decode = false)) ready[index] = candidates[index]
                             }
@@ -72,7 +73,7 @@ internal object SearchPosters {
             }
         }
         // Move only enough verified cards to fill the first row, preserving the relative order of all other cards.
-        val first = ready.keys.sorted().take(VISIBLE)
+        val first = ready.keys.sorted().take(visible)
         val ordered = if (preserveOrder) items.mapIndexed { index, card -> ready[index] ?: card }
             else first.map { ready.getValue(it) } +
                 items.mapIndexedNotNull { index, card -> if (index in first) null else card }
@@ -81,7 +82,7 @@ internal object SearchPosters {
                 (candidates[index] as? MovieSearchResponse)?.let(defer)
             }
         }
-        ImagePrefetch.warm(ordered.take(VISIBLE), priority = true)
+        ImagePrefetch.warm(ordered.take(visible), priority = true)
         return ordered
     }
 

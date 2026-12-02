@@ -33,13 +33,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
 private const val DETAIL_PREFETCH_HEDGE_MS = 40L
 private const val SEARCH_REVIEW_LIMIT = 7
-private const val SEARCH_PAGE_MINIMUM = 4
+private const val SEARCH_PAGE_MINIMUM = 5
 private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
 private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
-private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
-private val sparseReviewSources = setOf(
+private const val SPARSE_SEARCH_RECHECK_MS = 5_500L
+private val higherReviewConcurrency = setOf(
     "HurtSex", "PornVideos", "RoughXXXTube", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx",
 )
 private const val SEARCH_PAGE_SIZE = 20
@@ -271,7 +271,7 @@ class ReliableProvider(
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
-        providerId in sparseReviewSources -> 8
+        providerId in higherReviewConcurrency -> 8
         requiresSearchReview || requiresListingReview -> 6
         else -> 4
     })
@@ -523,13 +523,14 @@ class ReliableProvider(
         } catch (e: Exception) {
             Batch(term, null, e)
         }
+        val translatedBudget = if (providerId == "TubeSafari" || providerId == "RoughXXXTube") 10_000L else 6_500L
         val batches = coroutineScope {
             if (forms.isEmpty()) {
                 val reviewStart = System.nanoTime() + 10_000_000_000L
                 val original = async { branch(query) }
                 val translated = async {
                     companion.await()?.takeIf { page <= (history.aliasEnds[it] ?: Int.MAX_VALUE) }
-                        ?.let { RequestLimits.optional(6500) { branch(it) } }
+                        ?.let { RequestLimits.optional(translatedBudget) { branch(it) } }
                 }
                 val originalFirst = select {
                     original.onAwait { true }
@@ -549,7 +550,7 @@ class ReliableProvider(
                 val terms = listOf(query) + forms.filterNot { it.equals(Metadata.clean(query), ignoreCase = true) }
                 val replies = terms.filter { page <= (history.aliasEnds[it] ?: Int.MAX_VALUE) }.map { term ->
                     async {
-                        term to if (term == query) branch(term) else RequestLimits.optional(6500) { branch(term) }
+                        term to if (term == query) branch(term) else RequestLimits.optional(translatedBudget) { branch(term) }
                     }
                 }.awaitAll()
                 for ((term, batch) in replies) {
@@ -818,7 +819,7 @@ class ReliableProvider(
         val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
         val firstPageTarget = started + FIRST_PAGE_TARGET_MS * 1_000_000L
         val sparseBDSM = page == 1 && providerId == "BdsmPorn"
-        val fillStrict = page == 1 && providerId in sparseReviewSources
+        val firstPage = page == 1
         val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * 1_000_000L
         val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
         val quickFirstPage = page == 1 && providerId in slowFirstPageSources &&
@@ -837,7 +838,7 @@ class ReliableProvider(
                 }.map(::cachedSearchPoster)
                 val needsPosterCheck = fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }
                 val visible = if (page == 1 && (fresh.size != saved.items.size || needsPosterCheck)) {
-                    SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster)
+                    SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, visible = SEARCH_PAGE_MINIMUM)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
                 return@pageOutput newSearchResponseList(visible, saved.hasNext)
@@ -851,9 +852,7 @@ class ReliableProvider(
             val seen = history.firstSeenAt.asSequence().filter { it.value < page }.mapTo(hashSetOf()) { it.key }
             val cards = mutableListOf<SearchResponse>()
             val categories = hashSetOf<String>()
-            val genre = lang in listOf("ru", "en") && Translation.searchAliases(query).isNotEmpty()
-            val expandSparse = requiresSearchReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
-            var limit = if (page == 1 && !expandSparse) 1 else MAX_UPSTREAM_PAGES_PER_EXPANSION
+            var limit = MAX_UPSTREAM_PAGES_PER_EXPANSION
             var deadline: Long? = null
             var sparseDeadline: Long? = null
             var extraDeadline: Long? = null
@@ -881,7 +880,7 @@ class ReliableProvider(
                 synchronized(early) {
                     if (visible.isNotEmpty() && firstPhotos == null) {
                         firstPhotos = searchScope.launch {
-                            SearchPosters.precheck(visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) })
+                            SearchPosters.precheck(visible.take(SEARCH_PAGE_MINIMUM).map { normalizeCard(it) })
                         }
                     }
                     for (card in visible) {
@@ -902,7 +901,7 @@ class ReliableProvider(
                             listingDeadline - 4_500_000_000L,
                             System.nanoTime() + BDSMPORN_SPARSE_BUDGET_MS * 1_000_000L,
                         ).also { sparseDeadline = it }
-                    fillStrict && cards.size < minimum && deadline != null ->
+                    firstPage && cards.size < minimum && deadline != null ->
                         sparseDeadline ?: minOf(
                             listingDeadline - 750_000_000L,
                             maxOf(System.nanoTime(), deadline) + SPARSE_SEARCH_RECHECK_MS * 1_000_000L,
@@ -956,13 +955,13 @@ class ReliableProvider(
                 } else reviewDeadline
                 var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early,
                     firstPage = page == 1 && extraDeadline == null)
-                if ((checked.isEmpty() || (aggregateSearch || fillStrict) && checked.size < SEARCH_PAGE_MINIMUM) &&
+                if ((checked.isEmpty() || firstPage && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
                     useFastBudget = false
                     checked = prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
                 }
-                if (!completeBatch && (checked.isEmpty() || fillStrict && checked.size < minimum)) {
+                if (!completeBatch && (checked.isEmpty() || cards.size + checked.size < minimum)) {
                     useFastBudget = false
                     if (checked.isEmpty()) deadline = null
                     cards += checked
@@ -991,9 +990,10 @@ class ReliableProvider(
                     if (key in candidates.categoryKeys) categories += key
                     seen.addAll(listingKeys(card))
                 }
-                val sparse = (sparseBDSM && cards.size in 1 until minimum) || (fillStrict && cards.size < minimum)
+                val sparse = firstPage && cards.size < minimum
                 val canFillSparsePage = sparse && (pending != null || canFetch) &&
                     sparseDeadline?.let { remainingMillis(it) > 0 } != false
+                if (canFillSparsePage) useFastBudget = false
                 val ready = !completeBatch || cards.size >= minimum ||
                     !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
                     unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)
@@ -1042,7 +1042,7 @@ class ReliableProvider(
             val withCachedPosters = cards.map(::cachedSearchPoster)
             val prepared = if (page == 1) SearchPosters.prepare(
                 withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
-                preserveOrder = preferRussianSearch,
+                preserveOrder = preferRussianSearch, visible = SEARCH_PAGE_MINIMUM,
             )
                 else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
@@ -1064,6 +1064,7 @@ class ReliableProvider(
                 history.reuseFirstUntil = when {
                     first.isEmpty() || cacheKey.filtered != ContentPolicy.enabled -> 0L
                     history.pendingFirst != null -> System.nanoTime() + SEARCH_CACHE_NANOS
+                    response.hasNext && response.items.size < SEARCH_PAGE_MINIMUM -> 0L
                     first.all(SearchPosters::confirmed) -> System.nanoTime() + VERIFIED_SEARCH_CACHE_NANOS
                     else -> System.nanoTime() + SEARCH_CACHE_NANOS
                 }

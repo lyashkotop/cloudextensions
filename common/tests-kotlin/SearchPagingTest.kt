@@ -251,6 +251,15 @@ internal fun testSearchPageWindow() = runBlocking {
         override suspend fun search(query: String, page: Int): SearchResponseList {
             loads += page
             if (query == "2" && page == 2) delay(1_300)
+            if (query == "3") {
+                if (page == 2) delay(1_800)
+                val ids = if (page == 1) 1..2 else 2..6
+                return newSearchResponseList(ids.map { id ->
+                    newMovieSearchResponse("Video $id", "$origin/video/$id", TvType.NSFW) {
+                        posterUrl = poster.toURI().toString()
+                    }
+                }, page == 1)
+            }
             val start = (page - 1) * 20 + 1
             val ids = (if (page == 1) emptyList() else listOf(1)) + (start..start + 19)
             return newSearchResponseList(ids.map { id ->
@@ -282,6 +291,8 @@ internal fun testSearchPageWindow() = runBlocking {
         check(slowFirst.ids() == (1..20).toList() && slowFirst.hasNext)
         val slowSecond = wrapped.search("2", 2)
         check(slowSecond.ids() == (21..40).toList() && slowSecond.hasNext)
+        val sparse = wrapped.search("3", 1)
+        check(sparse.ids().take(5) == (1..5).toList() && sparse.ids().distinct() == sparse.ids())
 
         val nativeLoads = mutableListOf<Int>()
         val native = object : RussianProvider(SiteSpec(
