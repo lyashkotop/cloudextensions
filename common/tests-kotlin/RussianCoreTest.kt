@@ -95,6 +95,10 @@ fun main(args:Array<String>) {
     suggestionsOnly.getJSONObject("searchTitleSummaryComponent").put("resultCount", "1 результат")
     verify(SearchListingEvidence.xHamsterResults(suggestionsOnly)?.length() == 1,
         "xHamster retains the real result grid when the source reports a match")
+    val nonsense = "https://ru.xhamster.com/search/evndjdhdhdhb".toHttpUrl()
+    verify(SearchListingEvidence.xHamsterSearchRoute(nonsense, nonsense) &&
+        SearchListingEvidence.xHamsterResults(suggestionsOnly, "404") == null,
+        "xHamster rejects fallback cards on a 404 at the requested search address")
     val heavyLatest = (1..24).map(Int::toString).toSet()
     val heavyRotated = (3..26).reversed().map(Int::toString).toSet()
     verify(SearchListingEvidence.heavyRIsFallback(heavyRotated, heavyLatest) &&

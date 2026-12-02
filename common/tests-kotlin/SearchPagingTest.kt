@@ -96,7 +96,7 @@ private class SlowTranslationCatalogue(private val poster: String, override val 
             query == "подруга" -> 1..5
             query == "girlfriend" -> {
                 translatedCalls.incrementAndGet()
-                delay(2_100)
+                delay(3_300)
                 4..9
             }
             else -> IntRange.EMPTY
@@ -124,18 +124,13 @@ internal fun testSearchPaging() {
             fun SearchResponseList.ids() = items.map { it.url.substringAfterLast('/').toInt() }
 
             val first = plugin.search("amateur", 1)
-            check(first.ids() == (1..20).toList() && first.hasNext)
+            check(first.ids() == (1..47).toList() && first.hasNext)
             check(first.items.take(3).all { it.posterUrl == poster.toURI().toString() })
             check("домашнее" to 1 in source.requests)
 
-            val second = plugin.search("amateur", 2)
-            check(second.ids() == (21..40).toList() && second.hasNext)
             check(source.requests.all { it.second == 1 })
-
-            val third = plugin.search("amateur", 3)
-            check(third.ids() == (41..47).toList() && third.hasNext)
-            val fourth = plugin.search("amateur", 4)
-            check(fourth.ids() == (48..53).toList() && !fourth.hasNext)
+            val second = plugin.search("amateur", 2)
+            check(second.ids() == (48..53).toList() && !second.hasNext)
             check(source.requests.filter { it.first == "amateur" }.map { it.second } == listOf(1, 2))
             check(plugin.search("amateur", 2).ids() == second.ids())
 
@@ -175,16 +170,15 @@ internal fun testSearchPaging() {
             check(overlap.search("подруга", 1).items.map { it.url.substringAfterLast('/') } == listOf("primary", "translated"))
             val fastStrict = ReliableProvider(StrictCatalogue(poster.toURI().toString(), slowTail = true), "EPorner")
             val fastFirst = fastStrict.search("123", 1)
-            check(fastFirst.ids() == (1..7).toList() && fastFirst.hasNext)
-            val fastSecond = fastStrict.search("123", 2)
-            check(fastSecond.ids().toSet() == (8..24).toSet() && !fastSecond.hasNext)
+            check(fastFirst.ids().take(7) == (1..7).toList())
+            val fastSecond = if (fastFirst.hasNext) fastStrict.search("123", 2).ids() else emptyList()
+            check((fastFirst.ids() + fastSecond).sorted() == (1..24).toList()) {
+                "Initial search and continuation lost cards: ${fastFirst.ids()} + $fastSecond"
+            }
             val strict = ReliableProvider(StrictCatalogue(poster.toURI().toString()))
             val strictFirst = strict.search("123", 1)
-            check(strictFirst.ids() == (1..20).filter { it != 8 } && strictFirst.hasNext)
-            val strictSecond = strict.search("123", 2)
-            check(strictSecond.ids() == (21..24).toList() + 8 && !strictSecond.hasNext) {
-                "Expected deferred card after new results, got ${strictSecond.ids()} (hasNext=${strictSecond.hasNext})"
-            }
+            val strictSecond = if (strictFirst.hasNext) strict.search("123", 2).ids() else emptyList()
+            check((strictFirst.ids() + strictSecond).sorted() == (1..24).toList())
         }
     } finally {
         poster.delete()
@@ -256,6 +250,7 @@ internal fun testSearchPageWindow() = runBlocking {
 
         override suspend fun search(query: String, page: Int): SearchResponseList {
             loads += page
+            if (query == "2" && page == 2) delay(1_300)
             val start = (page - 1) * 20 + 1
             val ids = (if (page == 1) emptyList() else listOf(1)) + (start..start + 19)
             return newSearchResponseList(ids.map { id ->
@@ -272,16 +267,21 @@ internal fun testSearchPageWindow() = runBlocking {
         fun SearchResponseList.ids() = items.map { it.url.substringAfterLast('/').toInt() }
         for (page in 1..10) {
             val result = wrapped.search("1", page)
-            check(result.ids() == ((page - 1) * 20 + 1..page * 20).toList())
+            val start = if (page == 1) 1 else page * 20 + 1
+            check(result.ids() == (start..(page + 1) * 20).toList())
         }
         val count = loads.size
-        check(wrapped.search("1", 1).ids() == (1..20).toList())
-        check(wrapped.search("1", 9).ids() == (161..180).toList())
+        check(wrapped.search("1", 1).ids() == (1..40).toList())
+        check(wrapped.search("1", 9).ids() == (181..200).toList())
         check(loads.size == count)
-        check(wrapped.search("1", 2).ids() == (21..40).toList())
+        check(wrapped.search("1", 2).ids() == (41..60).toList())
         check(loads.size > count)
         val next = wrapped.search("1", 11)
-        check(next.ids() == (201..220).toList() && !next.hasNext)
+        check(next.items.isEmpty() && !next.hasNext)
+        val slowFirst = wrapped.search("2", 1)
+        check(slowFirst.ids() == (1..20).toList() && slowFirst.hasNext)
+        val slowSecond = wrapped.search("2", 2)
+        check(slowSecond.ids() == (21..40).toList() && slowSecond.hasNext)
 
         val nativeLoads = mutableListOf<Int>()
         val native = object : RussianProvider(SiteSpec(

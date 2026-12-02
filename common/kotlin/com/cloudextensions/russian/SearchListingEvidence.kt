@@ -26,7 +26,8 @@ object SearchListingEvidence {
     }
 
     /** xHamster's suggestions and popular videos are separate from its result count and list. */
-    fun xHamsterResults(state: JSONObject): JSONArray? {
+    fun xHamsterResults(state: JSONObject, responseCode: String = ""): JSONArray? {
+        if (responseCode.isNotEmpty() && responseCode.toIntOrNull() !in 200..299) return null
         val count = state.optJSONObject("searchTitleSummaryComponent")?.optString("resultCount").orEmpty()
         if (count.none { it in '1'..'9' }) return null
         return state.optJSONObject("searchResult")?.optJSONArray("videoThumbProps")

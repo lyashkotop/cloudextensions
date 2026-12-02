@@ -19,11 +19,14 @@ import kotlin.coroutines.resume
 internal object StoryboardPosters {
     private const val MAX_SHEET_BYTES = 524_288L
     private const val MAX_CACHED_POSTERS = 192
+    private const val VISIBLE_FRAMES = 3
     private val coordinates = Regex("""^xywh=(\d{1,4}),(\d{1,4}),(\d{1,3}),(\d{1,3})$""")
     private val cleanup = Any()
-    private val mediaSlots = Semaphore(2)
+    private val mediaSlots = Semaphore(VISIBLE_FRAMES)
     private val mediaWorkers by lazy {
-        Executors.newFixedThreadPool(2) { task -> Thread(task, "CloudExtensions-Poster").apply { isDaemon = true } }
+        Executors.newFixedThreadPool(VISIBLE_FRAMES) { task ->
+            Thread(task, "CloudExtensions-Poster").apply { isDaemon = true }
+        }
     }
 
     data class Frame(val sheet: String, val x: Int, val y: Int, val width: Int, val height: Int)

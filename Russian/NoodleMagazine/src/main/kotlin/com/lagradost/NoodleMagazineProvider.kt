@@ -242,7 +242,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
     override suspend fun posterPage(url: String): Document = document(PageRequest(url))
 
-    override suspend fun searchMetadata(url: String): VideoDetail = Metadata.detail(document(PageRequest(url)), spec)
+    override suspend fun searchMetadata(url: String): VideoDetail {
+        val page = document(PageRequest(url))
+        rememberNoodlePosters(url, page)
+        return Metadata.detail(page, spec)
+    }
     override suspend fun fullTitle(url:String):String? = searchMetadata(url).title
     override suspend fun load(url:String):LoadResponse {
         val page=document(PageRequest(url));val detail=Metadata.detail(page,spec)

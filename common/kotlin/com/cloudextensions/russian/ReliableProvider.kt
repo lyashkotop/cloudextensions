@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import okhttp3.Interceptor
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -38,8 +39,11 @@ private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
-private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx")
+private val sparseReviewSources = setOf(
+    "HurtSex", "PornVideos", "RoughXXXTube", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx",
+)
 private const val SEARCH_PAGE_SIZE = 20
+private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
@@ -852,6 +856,8 @@ class ReliableProvider(
             var limit = if (page == 1 && !expandSparse) 1 else MAX_UPSTREAM_PAGES_PER_EXPANSION
             var deadline: Long? = null
             var sparseDeadline: Long? = null
+            var extraDeadline: Long? = null
+            var fetchedExtraPage = false
             var completeBatch = true
             var completedFirst = refreshedFirst
             var useFastBudget = quickFirstPage
@@ -888,8 +894,9 @@ class ReliableProvider(
             }
 
 
-            while (cards.size < SEARCH_PAGE_SIZE) {
+            while (cards.size < SEARCH_PAGE_SIZE * 3) {
                 val followUp = when {
+                    extraDeadline != null -> extraDeadline
                     sparseBDSM && cards.size in 1 until minimum ->
                         sparseDeadline ?: minOf(
                             listingDeadline - 4_500_000_000L,
@@ -903,8 +910,11 @@ class ReliableProvider(
                     else -> null
                 }
                 val candidates: SearchCandidates
+                val buffered = pending != null
                 if (pending != null) candidates = pending else {
-                    if (!canFetch || limit == 0) break
+                    if (!canFetch || if (extraDeadline != null)
+                            fetchedExtraPage || cards.size >= SEARCH_PAGE_SIZE * 2 else limit <= 0
+                    ) break
                     history.reviewRank = emptyMap()
                     history.categoryKeys = emptySet()
                     val first = if (nextSourcePage == 1) {
@@ -923,6 +933,7 @@ class ReliableProvider(
                         combinedSearch(query, nextSourcePage, history, ::prepareLeadingCards)
                     }
                     if (result == null) break
+                    if (extraDeadline != null) fetchedExtraPage = true
                     completeBatch = first?.complete != false
                     canFetch = !completeBatch || result.hasNext
                     if (completeBatch) nextSourcePage++
@@ -937,12 +948,14 @@ class ReliableProvider(
                 val available = candidates.cards.filter {
                     listingKeys(it).none(seen::contains) && isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
                 }
-                val count = SEARCH_PAGE_SIZE - cards.size
+                val capacity = if (extraDeadline == null) SEARCH_PAGE_SIZE else SEARCH_PAGE_SIZE * if (buffered) 3 else 2
+                val count = capacity - cards.size
                 val batch = available.take(count)
                 val fastDeadline = if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
-                var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early, firstPage = page == 1)
+                var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early,
+                    firstPage = page == 1 && extraDeadline == null)
                 if ((checked.isEmpty() || (aggregateSearch || fillStrict) && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
@@ -961,12 +974,14 @@ class ReliableProvider(
                 val checkedKeys = checked.mapTo(hashSetOf(), ::searchKey)
                 val retry = if (requiresSearchReview) batch.filter {
                     val key = searchKey(it)
-                    key !in checkedKeys && key !in candidates.retried && savedReview(it.url)?.allowed != false
+                    key !in checkedKeys && (extraDeadline != null || key !in candidates.retried) &&
+                        savedReview(it.url)?.allowed != false
                 } else emptyList()
                 val unchecked = available.drop(count)
                 val rest = unchecked + retry
                 pending = rest.takeIf { it.isNotEmpty() }?.let {
-                    candidates.copy(cards = it, retried = candidates.retried + retry.map(::searchKey))
+                    candidates.copy(cards = it,
+                        retried = if (extraDeadline == null) candidates.retried + retry.map(::searchKey) else candidates.retried)
                 }
                 cards += checked
                 if (sparseBDSM && cards.size in 1..2) startSimilar(cards)
@@ -979,9 +994,27 @@ class ReliableProvider(
                 val sparse = (sparseBDSM && cards.size in 1 until minimum) || (fillStrict && cards.size < minimum)
                 val canFillSparsePage = sparse && (pending != null || canFetch) &&
                     sparseDeadline?.let { remainingMillis(it) > 0 } != false
-                if (!completeBatch || cards.size >= minimum ||
+                val ready = !completeBatch || cards.size >= minimum ||
                     !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
-                    unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)) break
+                    unchecked.isEmpty() && retry.isNotEmpty() && !(canFillSparsePage && canFetch)
+                if (extraDeadline != null) {
+                    if (remainingMillis(extraDeadline) <= 0 || unchecked.isEmpty() && retry.isNotEmpty()) break
+                } else if (ready) {
+                    if (page != 1 || cards.isEmpty() || sparseBDSM && cards.size in 1..2 ||
+                        pending == null && !canFetch
+                    ) break
+                    extraDeadline = minOf(listingDeadline - 2_000_000_000L,
+                        System.nanoTime() + FIRST_PAGE_EXTRA_MS * 1_000_000L)
+                    if (remainingMillis(extraDeadline) <= 0) break
+                    useFastBudget = false
+                    if (!completeBatch) {
+                        val full = finishFirstSearch(history, extraDeadline) ?: break
+                        pending = SearchCandidates(distinctListings(full.items), history.reviewRank, history.categoryKeys)
+                        canFetch = full.hasNext
+                        nextSourcePage = 2
+                        completeBatch = true
+                    }
+                }
             }
 
             early.values.forEach { it.cancel() }
@@ -999,15 +1032,26 @@ class ReliableProvider(
             } else emptyList()
             similarTasks.values.forEach { it.cancel() }
             prefetchCards(matches)
-            val noodleCoverBudget = if (source is NoodlePosterSource) 3_400L else null
+            val noodleCoverBudget = when {
+                providerId == "NoodleMagazine" -> 6_200L
+                source is NoodlePosterSource -> 3_400L
+                else -> null
+            }
             val coverDeadline = if (noodleCoverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
+            val withCachedPosters = cards.map(::cachedSearchPoster)
             val prepared = if (page == 1) SearchPosters.prepare(
-                cards, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
+                withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
                 preserveOrder = preferRussianSearch,
             )
-                else cards.also { ImagePrefetch.warm(it, priority = true) }
+                else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
+            if (providerId == "NoodleMagazine") {
+                val upcoming = if (page == 1) prepared.drop(SEARCH_POSTER_COUNT) else prepared
+                ImagePrefetch.warm(upcoming)
+                upcoming.asSequence().filterIsInstance<MovieSearchResponse>()
+                    .filterNot(SearchPosters::confirmed).take(9).forEach(::queueHomePoster)
+            }
             ImagePrefetch.warm(related)
             val response = newSearchResponseList((prepared + related).filter { isListable(it.url) }, pending != null || canFetch)
             if (providerId in recommendFromSearch && prepared.size > 1) {
@@ -1043,12 +1087,17 @@ class ReliableProvider(
     private fun snapshot(card: MovieLoadResponse) =
         card.copy(trailers = card.trailers.toMutableList(), syncData = card.syncData.toMutableMap())
 
+    private fun stripStablePoster(url: String?): Boolean = providerId == "Strip2" &&
+        url?.toHttpUrlOrNull()?.let { it.isHttps && it.query == null } == true
+
     private fun cachedCard(key: CardKey): MovieLoadResponse? {
         val (time, card) = opened[key] ?: return null
         if (System.nanoTime() - time > DETAIL_MAX_AGE_NANOS || !isListable(key.url) ||
             !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)) return null
         return snapshot(card).also { fresh ->
-            Metadata.savedPoster(key.url)?.takeIf { it != fresh.posterUrl }?.let { poster ->
+            Metadata.savedPoster(key.url)?.takeIf {
+                it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl)
+            }?.let { poster ->
                 val headers = resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
                 val ready = if (poster.startsWith("file:")) runCatching { File(URI(poster)).isFile }.getOrDefault(false)
                     else PosterRequests.confirmed(poster, headers)
@@ -1163,7 +1212,7 @@ class ReliableProvider(
             throw ErrorLoadingException("Видео скрыто фильтром категорий")
         }
         result.plot=Metadata.description(result.plot,result.name)
-        result.posterUrl=Metadata.choosePoster(url,result.posterUrl)
+        if (!stripStablePoster(result.posterUrl)) result.posterUrl = Metadata.choosePoster(url, result.posterUrl)
         val initialRecommendations = result.recommendations.orEmpty()
         val recommendations = async {
             val visible = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false))

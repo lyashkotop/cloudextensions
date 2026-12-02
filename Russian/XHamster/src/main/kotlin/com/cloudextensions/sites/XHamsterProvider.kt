@@ -50,7 +50,7 @@ class XHamsterProvider : RussianProvider(
         val address = original.baseUri().toHttpUrlOrNull() ?: return result
         if (Metadata.emptySearch(original, request) || !SearchListingEvidence.xHamsterSearchRoute(requested, address)) return result
         val state = EmbeddedPlayers.initials(original) ?: return result
-        val items = SearchListingEvidence.xHamsterResults(state) ?: return result
+        val items = SearchListingEvidence.xHamsterResults(state, original.attr("data-response-code")) ?: return result
         result.setBaseUri(original.baseUri())
         val listing = result.body().appendElement("section").attr("id", "cloudextensions-video-results")
         for (i in 0 until items.length()) {

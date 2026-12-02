@@ -87,10 +87,20 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         }
         if (url.host != englishHost || !url.encodedPath.startsWith("/search/")) return super.page(request)
 
-        val english = RequestLimits.optional(3500) { super.page(request) }
-        if (english != null && english.attr("data-response-code") != "404") return english
+        val english = RequestLimits.optional(5500) { mirrorSearch(request) }
+        if (english != null) return english
         val host = mainUrl.toHttpUrlOrNull()?.host?.takeIf(russianHost::matches) ?: DEFAULT_RUSSIAN_HOST
         return russianPage(request, url.newBuilder().host(host).build())
+    }
+
+    private suspend fun mirrorSearch(request: PageRequest): Document? {
+        val localized = request.copy(headers = request.headers + ("Accept-Language" to "en-US,en;q=0.9"))
+        val document = Network.cataloguePage(localized, "https://$englishHost/")
+        return document.takeIf {
+            isSearchResult(it, request) && (
+                it.selectFirst(spec.searchContainer) != null || Metadata.emptySearch(it, request)
+            )
+        }
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {

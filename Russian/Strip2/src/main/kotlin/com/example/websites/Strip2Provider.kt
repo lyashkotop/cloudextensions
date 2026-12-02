@@ -46,6 +46,15 @@ class Strip2Provider: RussianProvider(SiteSpec(
 )) {
     private val dimensions = Regex("""(\d+)\s*[×x]\s*(\d+)""")
 
+    override fun readMetadata(document: Document): VideoDetail {
+        val detail = super.readMetadata(document)
+        val published = document.select("meta[property=og:image], meta[itemprop=thumbnailUrl], video[poster]")
+            .asSequence().mapNotNull {
+                Metadata.imageUrl(document.baseUri(), it.attr("content").ifBlank { it.attr("poster") })
+            }.firstOrNull { it.toHttpUrlOrNull()?.let { image -> image.isHttps && image.query == null } == true }
+        return if (published == null) detail else detail.copy(poster = published)
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         // CloudStream requests all rows together. A failed category should not cancel the home page.
         val row = RequestLimits.optional(10_000L) { super.getMainPage(page, request) }

@@ -122,7 +122,10 @@ internal object NoodlePosters {
             val height = entry.optString("label").trim().removeSuffix("p").toIntOrNull() ?: return@mapNotNull null
             if (height !in 1..QualityLinks.MAX_HEIGHT) return@mapNotNull null
             height to media.toString()
-        }.sortedBy { it.first }.map { it.second }.distinct().toList()
+        }.sortedWith(compareBy<Pair<Int, String>> {
+            // Prefer the working media host when the player publishes both CDN variants.
+            it.second.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro"
+        }.thenBy { it.first }).map { it.second }.distinct().toList()
         return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos).also {
             alternatives[videoKey(url)] = System.nanoTime() to it
         }
@@ -193,22 +196,22 @@ internal object NoodlePosters {
     private suspend fun fromPlayer(
         url: String, declared: Candidates, headers: Map<String, String>, referer: String,
     ): String? = coroutineScope {
-            val results = Channel<String?>(2)
-            val track = launch { results.send(RequestLimits.optional(1700) {
-                val trackUrl = declared.track ?: return@optional null
-                val text = Network.page(PageRequest(trackUrl), url).wholeText()
-                val frames = StoryboardPosters.frames(text, trackUrl)
-                storyboardFrame(url, frames, headers)
-            }) }
-            val frame = launch { results.send(RequestLimits.optional(4000) {
-                if (declared.videos.isEmpty()) null
-                else StoryboardPosters.fromVideo(url, declared.videos, referer)
-            }) }
-            try {
-                results.receive() ?: results.receive()
-            } finally {
-                track.cancel()
-                frame.cancel()
-            }
+        val results = Channel<String?>(2)
+        val track = launch { results.send(RequestLimits.optional(1700) {
+            val trackUrl = declared.track ?: return@optional null
+            val text = Network.page(PageRequest(trackUrl), url).wholeText()
+            val frames = StoryboardPosters.frames(text, trackUrl)
+            storyboardFrame(url, frames, headers)
+        }) }
+        val frame = launch { results.send(RequestLimits.optional(4700) {
+            if (declared.videos.isEmpty()) null
+            else StoryboardPosters.fromVideo(url, declared.videos, referer)
+        }) }
+        try {
+            results.receive() ?: results.receive()
+        } finally {
+            track.cancel()
+            frame.cancel()
+        }
     }
 }
