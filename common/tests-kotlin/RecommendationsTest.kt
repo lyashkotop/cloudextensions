@@ -6,6 +6,11 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -78,4 +83,53 @@ internal fun testRecommendations() = runBlocking {
     }
     val fastCard = withTimeout(700) { ReliableProvider(slowPoster).load("$base/item") }
     check(fastCard.posterUrl == listedPoster)
+}
+
+internal fun testCardOpensFromRunningPrefetch() = runBlocking {
+    val poster = File.createTempFile("detail-prefetch", ".png")
+    val base = "https://prefetch.example"
+    val firstStarted = CompletableDeferred<Unit>()
+    val secondStarted = CompletableDeferred<Unit>()
+    val finishPrefetch = CompletableDeferred<Unit>()
+    val foregroundStarted = CompletableDeferred<Unit>()
+    val firstLoads = AtomicInteger()
+    val source = object : MainAPI(), SearchPolicy, SearchMetadataSource {
+        override val translateQueries = false
+        override suspend fun search(query: String, page: Int) =
+            newSearchResponseList((1..2).map { id ->
+                newMovieSearchResponse("Listed video", "$base/$id", TvType.NSFW) {
+                    posterUrl = poster.toURI().toString()
+                }
+            }, false)
+
+        override suspend fun searchMetadata(url: String) =
+            VideoDetail("Listed video", null, "", emptyList(), "", null)
+
+        override suspend fun load(url: String): LoadResponse {
+            if (url.endsWith("/2")) secondStarted.complete(Unit)
+            else if (firstLoads.incrementAndGet() == 1) {
+                firstStarted.complete(Unit)
+                finishPrefetch.await()
+            } else {
+                foregroundStarted.complete(Unit)
+                awaitCancellation()
+            }
+            return newMovieLoadResponse("Full video title", url, TvType.NSFW, url)
+        }
+    }
+    try {
+        val api = ReliableProvider(source, "PrefetchFixture")
+        check(api.search("video", 1).items.size == 2)
+        withTimeout(2000) {
+            firstStarted.await()
+            secondStarted.await()
+            val tapped = async { api.load("$base/1") }
+            foregroundStarted.await()
+            finishPrefetch.complete(Unit)
+            check(tapped.await().name == "Full video title")
+        }
+    } finally {
+        finishPrefetch.complete(Unit)
+        poster.delete()
+    }
 }

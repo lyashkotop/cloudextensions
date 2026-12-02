@@ -78,7 +78,8 @@ object Network {
     private class PageGate(val mutex: Mutex = Mutex(), var users: Int = 1)
     private val locks = ConcurrentHashMap<Pair<PageKey, Boolean>, PageGate>()
     private val permits = Semaphore(6)
-    private val detailPermits = Semaphore(2)
+    private const val detailConcurrency = 4
+    private val detailPermits = Semaphore(detailConcurrency)
     // A homepage can request all sections at once. Use a bounded dispatcher for those HTML requests.
     private const val catalogueConcurrency = 12
     private val cataloguePermits = Semaphore(catalogueConcurrency)
@@ -90,7 +91,10 @@ object Network {
         object Key : CoroutineContext.Key<Catalogue>
     }
     // OkHttp otherwise queues a tap behind the same host's listing and rating calls.
-    private val detailDispatcher = okhttp3.Dispatcher().apply { maxRequests = 2; maxRequestsPerHost = 2 }
+    private val detailDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = detailConcurrency
+        maxRequestsPerHost = detailConcurrency
+    }
     internal object OpeningDetail : AbstractCoroutineContextElement(OpeningDetail.Key) {
         object Key : CoroutineContext.Key<OpeningDetail>
     }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.selects.select
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
+private const val DETAIL_PREFETCH_HEDGE_MS = 40L
 private const val SEARCH_REVIEW_LIMIT = 7
 private const val SEARCH_PAGE_MINIMUM = 4
 private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
@@ -1068,18 +1070,24 @@ class ReliableProvider(
         }
         detailPrefetch.launch {
             try {
-                for (card in cards.take(3)) {
-                    val key = CardKey(card.url, ContentPolicy.enabled)
-                    if (cachedCard(key) == null && isListable(card.url)) {
-                        val ready = CompletableDeferred<Unit>()
-                        preparing[key] = ready
-                        try {
-                            RequestLimits.optional(3500) { loadCard(key, background = true) }
-                        } finally {
-                            ready.complete(Unit)
-                            preparing.remove(key, ready)
+                val workers = Semaphore(2)
+                coroutineScope {
+                    cards.take(3).map { card ->
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            workers.withPermit {
+                                val key = CardKey(card.url, ContentPolicy.enabled)
+                                if (cachedCard(key) != null || !isListable(card.url)) return@withPermit
+                                val ready = CompletableDeferred<Unit>()
+                                preparing[key] = ready
+                                try {
+                                    RequestLimits.optional(3500) { loadCard(key, background = true) }
+                                } finally {
+                                    ready.complete(Unit)
+                                    preparing.remove(key, ready)
+                                }
+                            }
                         }
-                    }
+                    }.awaitAll()
                 }
             } finally {
                 cardPrefetchSlots.release()
@@ -1092,8 +1100,9 @@ class ReliableProvider(
         try {
             val key = CardKey(url, ContentPolicy.enabled)
             cachedCard(key)?.let { return@required it }
-            preparing[key]?.let { withTimeoutOrNull(120) { it.await() } }
-            cachedCard(key) ?: loadCard(key, background = false)
+            val prefetch = preparing[key]
+            if (prefetch == null) cachedCard(key) ?: loadCard(key, background = false)
+            else openWhilePreparing(key, prefetch)
         } catch (e: ErrorLoadingException) {
             if (excludedDetails.containsMatchIn(e.message.orEmpty())) {
                 reviews[CardKey(videoKey(url), ContentPolicy.enabled)] = System.nanoTime() to Review(false, null)
@@ -1103,6 +1112,17 @@ class ReliableProvider(
             }
             throw e
         }
+    }
+
+    private suspend fun openWhilePreparing(key: CardKey, prefetch: Deferred<Unit>): LoadResponse = coroutineScope {
+        val foreground = async {
+            delay(DETAIL_PREFETCH_HEDGE_MS)
+            cachedCard(key) ?: loadCard(key, background = false)
+        }
+        select<LoadResponse?> {
+            prefetch.onAwait { cachedCard(key) }
+            foreground.onAwait { it }
+        }?.also { foreground.cancel() } ?: foreground.await()
     }
 
     private val recommendationPrefetch = Semaphore(1)

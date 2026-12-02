@@ -13,6 +13,7 @@ import com.cloudextensions.russian.Translation
 import com.cloudextensions.russian.VideoDetail
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
@@ -76,6 +77,10 @@ private val domashkaCategories = listOf(
 private val hiddenHomeCategories = setOf(
     "/bryunetki/", "/tolstye/", "/negry/", "/soset/", "/blondinki/", "/bolshoy-chlen/",
 )
+private val featuredHomePaths = listOf(
+    "/zhestkoe/", "/derevenskoe/", "/spyaschie/", "/chastnoe/", "/russkoe/",
+    "/domashnee-porno/", "/pyanye/", "/skrytaya-kamera/", "/seks-igrushki/",
+)
 
 private object DomashkaHome : AbstractCoroutineContextElement(Key) {
     object Key : CoroutineContext.Key<DomashkaHome>
@@ -94,10 +99,10 @@ class DomashkaProvider : RussianProvider(
         tagSelector = ".split-player__left .tag-list a.tag-list__tag[href]",
         related = ".thumbs.-aside-related, section:has(> h2.title) > .thumbs",
         searchContainer = "main.content__block",
-        sections = listOf(
+        sections = featuredHomePaths.map { path -> domashkaCategories.first { it.path == path } } + listOf(
             Section("Новинки", "/new/"),
             Section("Популярное", "/popular/"),
-        ) + domashkaCategories.filterNot { it.path in hiddenHomeCategories },
+        ) + domashkaCategories.filterNot { it.path in hiddenHomeCategories || it.path in featuredHomePaths },
         searchSections = domashkaCategories,
     ),
 ), PosterSource {
@@ -128,7 +133,13 @@ class DomashkaProvider : RussianProvider(
     }
 
     private suspend fun readHome(page: Int, request: MainPageRequest): HomePageResponse =
-        withContext(DomashkaHome) { super.getMainPage(page, request) }
+        withContext(DomashkaHome) {
+            val response = super.getMainPage(page, request)
+            val rows = response.items.map { row ->
+                row.copy(list = row.list.filter { cyrillic.containsMatchIn(it.name) })
+            }
+            newHomePageResponse(rows, response.hasNext)
+        }
 
     private fun saveHome(key: HomeKey, response: HomePageResponse) {
         if (ContentPolicy.enabled == key.filtered && response.items.any { it.list.isNotEmpty() }) {
@@ -155,9 +166,16 @@ class DomashkaProvider : RussianProvider(
         } else original.clone()
         document.select(".thumb__preview img[src*=/assets/img/no-image.png]").removeAttr("src")
         document.select(".thumb .thumb-tags a.thumb-tags__link[href]").attr("rel", "tag")
-        val cards = document.select(".thumb[data-vw]:has(a.thumb__preview[href^=/ex/])")
+        val home = coroutineContext[DomashkaHome.Key] != null
+        val listings = document.select(if (home) spec.cards else ".thumb[data-vw]:has(a.thumb__preview[href^=/ex/])")
+        val russianTitles = if (home) listings.count { card ->
+            cyrillic.containsMatchIn(card.selectFirst(spec.titleSelector)?.text().orEmpty()) ||
+                cyrillic.containsMatchIn(card.selectFirst(".thumb__preview img[alt]")?.attr("alt").orEmpty())
+        } else 0
+        val cards = listings
             .mapNotNull { card ->
                 val image = card.selectFirst(".thumb__preview img[alt]") ?: return@mapNotNull null
+                if (home && cyrillic.containsMatchIn(card.selectFirst(spec.titleSelector)?.text().orEmpty())) return@mapNotNull null
                 val title = Metadata.clean(image.attr("alt"))
                 if (title.any { it in 'A'..'Z' || it in 'a'..'z' } && !cyrillic.containsMatchIn(title)) image to title
                 else null
@@ -165,7 +183,7 @@ class DomashkaProvider : RussianProvider(
         val titles = cards.map { it.second }.distinct()
         if (titles.isEmpty()) return document
         val budget = when {
-            coroutineContext[DomashkaHome.Key] != null -> 180L
+            home -> if (russianTitles >= 6) 180L else 2200L
             address.encodedPath == "/search/" -> 1000L
             domashkaCategories.any { address.encodedPath.startsWith(it.path) } -> 650L
             else -> 4500L

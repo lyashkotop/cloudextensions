@@ -16,6 +16,7 @@ fun main(args:Array<String>) {
     testSmallSearchCache()
     testCategoryWithoutSearchResults()
     testRecommendations()
+    testCardOpensFromRunningPrefetch()
     val partnerSpec = SiteSpec("TubeBDSM", "Aggregator", "https://example.org", ".card", "a", ".title", emptyList())
     val partnerHtml = Jsoup.parse("""
         <h1>Current video</h1><div id=extras><a rel=tag>Portraits</a></div>
