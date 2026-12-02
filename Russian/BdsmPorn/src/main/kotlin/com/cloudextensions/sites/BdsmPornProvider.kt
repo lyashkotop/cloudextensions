@@ -1,7 +1,9 @@
 package com.cloudextensions.sites
 
 import com.cloudextensions.russian.Metadata
+import com.cloudextensions.russian.ContentPolicy
 import com.cloudextensions.russian.Network
+import com.cloudextensions.russian.OfflineCatalogue
 import com.cloudextensions.russian.PageRequest
 import com.cloudextensions.russian.Playback
 import com.cloudextensions.russian.RequestLimits
@@ -11,9 +13,16 @@ import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
 import com.cloudextensions.russian.VideoDetail
 import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.mainPageOf
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -29,6 +38,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.json.JSONArray
+import org.json.JSONObject
 
 private const val SEARCH_BATCH_SIZE = 20
 private const val SPARSE_SEARCH_TARGET = 8
@@ -65,7 +76,7 @@ class BdsmPornProvider : RussianProvider(
             Section("Секс-игрушки", "/sex-toys"),
         ),
     ),
-) {
+), OfflineCatalogue {
     override val requiresListingReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =
@@ -75,7 +86,70 @@ class BdsmPornProvider : RussianProvider(
     private data class SavedSection(val timestamp: Long, val response: HomePageResponse)
     private val savedSections = ConcurrentHashMap<Pair<String, Int>, SavedSection>()
 
+    private val categories by lazy {
+        val rows = JSONArray(BdsmOfflineData.categories)
+        (0 until rows.length()).associate {
+            val row = rows.getJSONArray(it)
+            row.getString(0) to row.getString(1)
+        }
+    }
+    private val offlineListings by lazy { JSONObject(BdsmOfflineData.listings) }
+    private val offlineVideoRecords by lazy { JSONArray(BdsmOfflineData.videos) }
+    override val mainPage = mainPageOf(
+        "/categories" to "Все категории",
+        "/videos/feed" to "Подборка",
+        "/videos" to "Новинки",
+        "/videos/trending" to "В тренде",
+    )
+
+    private fun categoryAddress(path: String) = mainUrl.toHttpUrl().newBuilder()
+        .encodedPath("/categories").addQueryParameter("offline", path).build().toString()
+
+    private fun categoryPath(url: String): String? = url.toHttpUrlOrNull()?.let { address ->
+        if (address.host != mainUrl.toHttpUrl().host || address.encodedPath != "/categories") null
+        else address.queryParameter("offline")?.takeIf(categories::containsKey)
+    }
+
+    override fun isOfflineCategory(url: String): Boolean = categoryPath(url) != null
+
+    private fun offlineVideos(path: String): List<SearchResponse> {
+        val rows = offlineListings.optJSONArray(path) ?: return emptyList()
+        return (0 until rows.length()).mapNotNull {
+            val row = offlineVideoRecords.getJSONArray(rows.getInt(it))
+            val title = row.getString(1)
+            val labels = row.getJSONArray(2)
+            val tags = (0 until labels.length()).map(labels::getString)
+            if (!ContentPolicy.accepts(title, tags + listOfNotNull(categories[path]), source = spec.id)) null
+            else newMovieSearchResponse(title, mainUrl + row.getString(0), TvType.NSFW)
+        }
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        if (page < 1) return newHomePageResponse(emptyList(), false)
+        if (request.data == "/categories") {
+            if (page != 1) return newHomePageResponse(emptyList(), false)
+            val items = categories.map { (path, title) ->
+                newMovieSearchResponse(title, categoryAddress(path), TvType.NSFW)
+            }
+            return newHomePageResponse(request.name, items, hasNext = false)
+        }
+        val all = offlineVideos(request.data)
+        val offset = (page - 1L) * 24
+        if (offset >= all.size) return newHomePageResponse(emptyList(), false)
+        return newHomePageResponse(request.name, all.drop(offset.toInt()).take(24), hasNext = offset + 24 < all.size)
+    }
+
+    override suspend fun load(url: String): LoadResponse {
+        val path = categoryPath(url) ?: return super.load(url)
+        val items = offlineVideos(path)
+        return newMovieLoadResponse(categories.getValue(path), url, TvType.NSFW, url) {
+            plot = if (items.isEmpty()) "В сохранённой категории нет доступных карточек."
+                else "Сохранённые карточки категории доступны в разделе «Похожие»."
+            recommendations = items
+        }
+    }
+
+    private suspend fun liveSectionPage(page: Int, request: MainPageRequest): HomePageResponse {
         val listing = super.getMainPage(page, request)
         if (page in 1..4 && (request.data == searchFeed.path || spec.sections.any { it.path == request.data }) &&
             listing.items.any { it.list.isNotEmpty() }
@@ -168,11 +242,11 @@ class BdsmPornProvider : RussianProvider(
             if (page in 2..4 && cached(page - 1) == null) {
                 // A full native result can skip the section fetch that discovers its next cursor.
                 for (number in 1 until page) {
-                    val previous = cached(number) ?: getMainPage(number, request)
+                    val previous = cached(number) ?: liveSectionPage(number, request)
                     if (!previous.hasNext) return@optional previous.copy(items = emptyList())
                 }
             }
-            getMainPage(page, request)
+            liveSectionPage(page, request)
         }
     }
 
@@ -270,6 +344,7 @@ class BdsmPornProvider : RussianProvider(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean = coroutineScope {
+        if (isOfflineCategory(data)) return@coroutineScope false
         val document = page(PageRequest(data))
         val referer = document.baseUri()
         val pageHost = referer.toHttpUrl().host

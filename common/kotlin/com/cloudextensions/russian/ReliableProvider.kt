@@ -406,6 +406,9 @@ class ReliableProvider(
     private val randomHome = RandomHome(::searchKey)
 
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", LISTING_TIMEOUT_MS) {
+        if (source is OfflineCatalogue) {
+            return@required source.getMainPage(page, request) ?: newHomePageResponse(emptyList(), false)
+        }
         val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val fastDomashka = providerId == "Domashka"
         val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
@@ -1147,6 +1150,9 @@ class ReliableProvider(
     }
 
     override suspend fun load(url: String): LoadResponse = RequestLimits.required("Карточка") {
+        if (source is OfflineCatalogue && source.isOfflineCategory(url)) {
+            return@required source.load(url) ?: throw ErrorLoadingException("Категория отсутствует в каталоге")
+        }
         try {
             val key = CardKey(url, ContentPolicy.enabled)
             cachedCard(key)?.let { return@required it }

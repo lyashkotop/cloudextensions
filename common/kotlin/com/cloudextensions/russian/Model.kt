@@ -16,6 +16,10 @@ interface SearchMetadataSource {
     suspend fun searchMetadata(url: String): VideoDetail
 }
 
+interface OfflineCatalogue {
+    fun isOfflineCategory(url: String): Boolean
+}
+
 interface DetailTagSource {
     suspend fun missingTags(url: String): List<String>
 }
