@@ -95,12 +95,20 @@ class BdsmPornProvider : RussianProvider(
     }
     private val offlineListings by lazy { JSONObject(BdsmOfflineData.listings) }
     private val offlineVideoRecords by lazy { JSONArray(BdsmOfflineData.videos) }
-    override val mainPage = mainPageOf(
-        "/categories" to "Все категории",
-        "/videos/feed" to "Подборка",
-        "/videos" to "Новинки",
-        "/videos/trending" to "В тренде",
-    )
+    override val mainPage by lazy {
+        val nameCounts = categories.values.groupingBy { it }.eachCount()
+        val categoryRows = categories.map { (path, name) ->
+            val label = if (nameCounts.getValue(name) > 1) "$name ($path)" else name
+            categoryAddress(path) to label
+        }
+        mainPageOf(
+            "/categories" to "Все категории",
+            "/videos/feed" to "Подборка",
+            "/videos" to "Новинки",
+            "/videos/trending" to "В тренде",
+            *categoryRows.toTypedArray(),
+        )
+    }
 
     private fun categoryAddress(path: String) = mainUrl.toHttpUrl().newBuilder()
         .encodedPath("/categories").addQueryParameter("offline", path).build().toString()
@@ -111,6 +119,9 @@ class BdsmPornProvider : RussianProvider(
     }
 
     override fun isOfflineCategory(url: String): Boolean = categoryPath(url) != null
+
+    private fun categoryCard(path: String) =
+        newMovieSearchResponse(categories.getValue(path), categoryAddress(path), TvType.NSFW)
 
     private fun offlineVideos(path: String): List<SearchResponse> {
         val rows = offlineListings.optJSONArray(path) ?: return emptyList()
@@ -128,12 +139,14 @@ class BdsmPornProvider : RussianProvider(
         if (page < 1) return newHomePageResponse(emptyList(), false)
         if (request.data == "/categories") {
             if (page != 1) return newHomePageResponse(emptyList(), false)
-            val items = categories.map { (path, title) ->
-                newMovieSearchResponse(title, categoryAddress(path), TvType.NSFW)
-            }
+            val items = categories.keys.map(::categoryCard)
             return newHomePageResponse(request.name, items, hasNext = false)
         }
-        val all = offlineVideos(request.data)
+        val path = categoryPath(request.data)
+        val all = offlineVideos(path ?: request.data)
+        if (path != null && all.isEmpty() && page == 1) {
+            return newHomePageResponse(request.name, listOf(categoryCard(path)), hasNext = false)
+        }
         val offset = (page - 1L) * 24
         if (offset >= all.size) return newHomePageResponse(emptyList(), false)
         return newHomePageResponse(request.name, all.drop(offset.toInt()).take(24), hasNext = offset + 24 < all.size)
