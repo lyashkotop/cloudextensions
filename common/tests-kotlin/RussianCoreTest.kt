@@ -1,5 +1,7 @@
 package com.cloudextensions.russian
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
 import java.io.File
 import org.jsoup.Jsoup
 import org.json.JSONArray
@@ -80,6 +82,11 @@ fun main(args:Array<String>) {
         "BDSMX femdom block is scoped to its tags")
 
     val realThumbs = JSONArray().put(JSONObject().put("id", "match"))
+    val coco = "https://ru.xhamster.com/search/Coco".toHttpUrl()
+    verify(SearchListingEvidence.xHamsterSearchRoute(coco, "https://ru.xhamster.com/search/coco/".toHttpUrl()) &&
+        !SearchListingEvidence.xHamsterSearchRoute(coco, "https://ru.xhamster.com/search/popular".toHttpUrl()) &&
+        !SearchListingEvidence.xHamsterSearchRoute(coco, "https://example.com/search/coco".toHttpUrl()),
+        "xHamster accepts the canonical spelling of the same search term")
     val suggestionsOnly = JSONObject()
         .put("searchResult", JSONObject().put("videoThumbProps", realThumbs))
         .put("searchTitleSummaryComponent", JSONObject().put("resultCount", "0 результатов"))

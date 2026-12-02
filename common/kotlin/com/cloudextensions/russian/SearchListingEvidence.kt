@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import okhttp3.HttpUrl
 
 object SearchListingEvidence {
     fun bdsmPornSearchGrid(page: Document): Element? =
@@ -14,6 +15,15 @@ object SearchListingEvidence {
 
     fun matchesBdsmListing(title: String, url: String, matches: (String) -> Boolean): Boolean =
         matches(title) || Metadata.cardTags(url).any(matches)
+
+    fun xHamsterSearchRoute(requested: HttpUrl, actual: HttpUrl): Boolean {
+        val hosts = setOf("ru.xhamster.com", "xhamster.com", "www.xhamster.com")
+        val original = requested.pathSegments.dropLastWhile(String::isEmpty)
+        val destination = actual.pathSegments.dropLastWhile(String::isEmpty)
+        return requested.host in hosts && actual.host in hosts && original.size == 2 && original.first() == "search" &&
+            destination.size == 2 && destination.first() == "search" &&
+            original.last().equals(destination.last(), ignoreCase = true)
+    }
 
     /** xHamster's suggestions and popular videos are separate from its result count and list. */
     fun xHamsterResults(state: JSONObject): JSONArray? {

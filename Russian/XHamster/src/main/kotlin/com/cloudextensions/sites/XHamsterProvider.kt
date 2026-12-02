@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
+import java.util.Locale
 
 class XHamsterProvider : RussianProvider(
     SiteSpec(
@@ -31,7 +32,7 @@ class XHamsterProvider : RussianProvider(
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/")
-            .addPathSegment(term.replace(' ', '+')).build().toString())
+            .addPathSegment(term.lowercase(Locale.ROOT).replace(' ', '+')).build().toString())
 
     override suspend fun page(request: PageRequest): Document {
         val requested = request.url.toHttpUrlOrNull()
@@ -47,7 +48,7 @@ class XHamsterProvider : RussianProvider(
         val result = Document.createShell(request.url)
         result.attr("data-response-code", original.attr("data-response-code"))
         val address = original.baseUri().toHttpUrlOrNull() ?: return result
-        if (Metadata.emptySearch(original, request) || address.encodedPath.trimEnd('/') != requested.encodedPath.trimEnd('/')) return result
+        if (Metadata.emptySearch(original, request) || !SearchListingEvidence.xHamsterSearchRoute(requested, address)) return result
         val state = EmbeddedPlayers.initials(original) ?: return result
         val items = SearchListingEvidence.xHamsterResults(state) ?: return result
         result.setBaseUri(original.baseUri())
