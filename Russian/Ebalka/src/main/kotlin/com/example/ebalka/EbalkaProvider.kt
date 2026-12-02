@@ -82,11 +82,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val target = russianVideoUrl(url) ?: url
         if (russianHost.matches(target.host) && videoId(target) != null) return videoPage(request, target)
         if (russianHost.matches(target.host)) {
-            if (target.pathSegments.firstOrNull() != "latest-videos") return russianPage(request, target)
-            val russian = RequestLimits.optional(3500) { russianPage(request, target) }
-            if (russian?.selectFirst(spec.cards) != null) return russian
-            val english = target.newBuilder().host(englishHost).build()
-            return Network.page(request.copy(url = english.toString()), "https://$englishHost/")
+            if (spec.sections.any { target.encodedPath.startsWith(it.path) }) return cataloguePage(request, target)
+            return russianPage(request, target)
         }
         if (url.host != englishHost || !url.encodedPath.startsWith("/search/")) return super.page(request)
 
@@ -94,6 +91,28 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         if (english != null && english.attr("data-response-code") != "404") return english
         val host = mainUrl.toHttpUrlOrNull()?.host?.takeIf(russianHost::matches) ?: DEFAULT_RUSSIAN_HOST
         return russianPage(request, url.newBuilder().host(host).build())
+    }
+
+    private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
+        val russian = async { RequestLimits.optional(3500) { russianPage(request, target) } }
+        val fallback = async {
+            delay(200)
+            val english = target.newBuilder().host(englishHost).build()
+            RequestLimits.optional(3500) {
+                val document = Network.cataloguePage(request.copy(url = english.toString()), "https://$englishHost/")
+                val actual = document.baseUri().toHttpUrlOrNull()
+                document.takeIf {
+                    actual?.host == englishHost && actual.encodedPath.trimEnd('/') == target.encodedPath.trimEnd('/') &&
+                        document.selectFirst(spec.cards) != null
+                }
+            }
+        }
+        val first = russian.await()
+        if (first?.selectFirst(spec.cards) != null) {
+            fallback.cancel()
+            return@coroutineScope first
+        }
+        fallback.await() ?: first ?: throw ErrorLoadingException("Ebalka: раздел временно недоступен на обоих адресах.")
     }
 
     private suspend fun videoPage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
@@ -198,8 +217,10 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val result = super.getMainPage(page, request)
-        return newHomePageResponse(result.items.map { row -> row.copy(list = localizeListing(row.list)) }, result.hasNext)
+        val result = RequestLimits.optional(8000) { super.getMainPage(page, request) }
+            ?: return newHomePageResponse(emptyList(), false)
+        val rows = result.items.filter { it.list.isNotEmpty() }.map { row -> row.copy(list = localizeListing(row.list)) }
+        return newHomePageResponse(rows, result.hasNext && rows.isNotEmpty())
     }
 
     private suspend fun localizeListing(cards: List<SearchResponse>): List<SearchResponse> {
