@@ -96,18 +96,18 @@ class BdsmPornProvider : RussianProvider(
     private val offlineListings by lazy { JSONObject(BdsmOfflineData.listings) }
     private val offlineVideoRecords by lazy { JSONArray(BdsmOfflineData.videos) }
     override val mainPage by lazy {
-        val nameCounts = categories.values.groupingBy { it }.eachCount()
-        val categoryRows = categories.map { (path, name) ->
-            val label = if (nameCounts.getValue(name) > 1) "$name ($path)" else name
-            categoryAddress(path) to label
-        }
-        mainPageOf(
+        val feeds = listOf(
             "/categories" to "Все категории",
             "/videos/feed" to "Подборка",
             "/videos" to "Новинки",
             "/videos/trending" to "В тренде",
-            *categoryRows.toTypedArray(),
         )
+        val nameCounts = (categories.values + feeds.map { it.second }).groupingBy { it }.eachCount()
+        val categoryRows = categories.map { (path, name) ->
+            val label = if (nameCounts.getValue(name) > 1) "$name ($path)" else name
+            categoryAddress(path) to label
+        }
+        mainPageOf(*(feeds + categoryRows).toTypedArray())
     }
 
     private fun categoryAddress(path: String) = mainUrl.toHttpUrl().newBuilder()
