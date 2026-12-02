@@ -36,7 +36,7 @@ private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
 private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 2_800L
-private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster")
+private val sparseReviewSources = setOf("HurtSex", "PornVideos", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx")
 private const val SEARCH_PAGE_SIZE = 20
 private const val SEARCH_POSTER_COUNT = 3
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
@@ -84,6 +84,8 @@ class ReliableProvider(
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
+    private val requiresSearchReview get() = (source as? SearchPolicy)?.requiresSearchReview == true ||
+        (source as? AdaptedProvider)?.requiresSearchReview == true
     private val aggregateSearch get() = providerId == "TubeBDSM" || providerId == "TubeSafari"
     private suspend fun <T> aggregateCatalogue(block: suspend () -> T): T =
         if (aggregateSearch) Network.catalogue(block) else block()
@@ -264,7 +266,7 @@ class ReliableProvider(
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
         providerId in sparseReviewSources -> 8
-        requiresListingReview -> 6
+        requiresSearchReview || requiresListingReview -> 6
         else -> 4
     })
     private fun savedReview(url: String, maxAgeNanos: Long = 300_000_000_000L): Review? =
@@ -372,7 +374,7 @@ class ReliableProvider(
         val normalized = items.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }.map { normalizeCard(it) }
         ImagePrefetch.warm(normalized, priority = true)
         val reviewed = withContext(Network.CacheDetail) {
-            if (!requiresListingReview) previewSearch(normalized, deadline, early)
+            if (!requiresSearchReview) previewSearch(normalized, deadline, early)
             else {
                 // Share detail checks across languages and return the verified cards in site order.
                 val queue = if (reviewRank.isEmpty()) normalized else normalized.sortedBy { reviewRank[searchKey(it)] ?: Int.MAX_VALUE }
@@ -529,7 +531,7 @@ class ReliableProvider(
                 }
                 val first = if (originalFirst) original.await() else translated.await()
                 val other = if (originalFirst) translated else original
-                val second = if (requiresListingReview && !first?.response?.items.isNullOrEmpty() && !other.isCompleted) {
+                val second = if (requiresSearchReview && !first?.response?.items.isNullOrEmpty() && !other.isCompleted) {
                     // Keep enough of the request deadline to validate the results already received.
                     withTimeoutOrNull(remainingMillis(reviewStart)) { other.await() }.also { other.cancel() }
                 } else other.await()
@@ -565,7 +567,7 @@ class ReliableProvider(
             }
             newSearchResponseList(matching, response.hasNext)
         }
-        history.reviewRank = if (requiresListingReview && responses.count { it.items.isNotEmpty() } > 1) {
+        history.reviewRank = if (requiresSearchReview && responses.count { it.items.isNotEmpty() } > 1) {
             buildMap {
                 for (response in responses) response.items.forEachIndexed { index, card ->
                     val key = searchKey(card)
@@ -845,7 +847,7 @@ class ReliableProvider(
             val cards = mutableListOf<SearchResponse>()
             val categories = hashSetOf<String>()
             val genre = lang in listOf("ru", "en") && Translation.searchAliases(query).isNotEmpty()
-            val expandSparse = requiresListingReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
+            val expandSparse = requiresSearchReview || genre || providerId in setOf("PornoRussia", "BdsmPorn")
             var limit = if (page == 1 && !expandSparse) 1 else MAX_UPSTREAM_PAGES_PER_EXPANSION
             var deadline: Long? = null
             var sparseDeadline: Long? = null
@@ -864,7 +866,7 @@ class ReliableProvider(
 
             fun prepareLeadingCards(response: SearchResponseList, isOriginal: Boolean) {
                 val items = response.items
-                if (page != 1 || providerId == null || quickFirstPage && !requiresListingReview && !isOriginal) return
+                if (page != 1 || providerId == null || quickFirstPage && !requiresSearchReview && !isOriginal) return
                 val earlyDeadline = minOf(listingDeadline - 2_000_000_000L, System.nanoTime() + 3_500_000_000L)
                 val visible = items.asSequence()
                     .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
@@ -926,7 +928,7 @@ class ReliableProvider(
                     limit--
                     candidates = SearchCandidates(distinctListings(result.items), history.reviewRank, history.categoryKeys)
                 }
-                val budget = if (requiresListingReview) REQUIRED_SEARCH_REVIEW_BUDGET_MS else SEARCH_REVIEW_BUDGET_MS
+                val budget = if (requiresSearchReview) REQUIRED_SEARCH_REVIEW_BUDGET_MS else SEARCH_REVIEW_BUDGET_MS
                 val reviewDeadline = followUp ?: deadline ?: minOf(
                     listingDeadline - 2_000_000_000L,
                     System.nanoTime() + budget * 1_000_000L,
@@ -956,7 +958,7 @@ class ReliableProvider(
                 }
                 // Retry unconfirmed strict candidates once, after cards that have not been checked yet.
                 val checkedKeys = checked.mapTo(hashSetOf(), ::searchKey)
-                val retry = if (requiresListingReview) batch.filter {
+                val retry = if (requiresSearchReview) batch.filter {
                     val key = searchKey(it)
                     key !in checkedKeys && key !in candidates.retried && savedReview(it.url)?.allowed != false
                 } else emptyList()

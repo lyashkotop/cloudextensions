@@ -87,6 +87,7 @@ class AdaptedProvider(private val source: MainAPI): MainAPI() {
 
     internal val searchMetadataSource get() = source as? SearchMetadataSource
     internal val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true
+    internal val requiresSearchReview get() = (source as? SearchPolicy)?.requiresSearchReview == true
     internal val detailTagSource: DetailTagSource? get() = source as? DetailTagSource
     internal val translateQueries: Boolean get() = (source as? SearchPolicy)?.translateQueries ?: true
 }

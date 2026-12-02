@@ -1,6 +1,9 @@
 package com.lagradost
 import com.cloudextensions.russian.*
+import com.lagradost.cloudstream3.ErrorLoadingException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.jsoup.nodes.Document
+
 class XnxxProvider: RussianProvider(SiteSpec(
  id="Xnxx",
  title="XNXX",
@@ -14,8 +17,14 @@ class XnxxProvider: RussianProvider(SiteSpec(
  sections=listOf(Section("Popular","/best"),Section("Most viewed","/hits"))
 )) {
     override var lang = "en"
+    override val requiresSearchReview get() = ContentPolicy.enabled
 
-    override suspend fun page(request: PageRequest): org.jsoup.nodes.Document {
+    override suspend fun reviewMetadata(document: Document, detail: VideoDetail): VideoDetail {
+        if (detail.tags.isEmpty()) throw ErrorLoadingException("XNXX: не удалось проверить теги видео")
+        return detail
+    }
+
+    override suspend fun page(request: PageRequest): Document {
         val current = request.url.toHttpUrlOrNull()
         val localHost = mainUrl.toHttpUrlOrNull()?.host
         val url = if (current != null && current.host.removePrefix("www.") == "xnxx.com" && localHost != null) {

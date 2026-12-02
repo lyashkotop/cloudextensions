@@ -201,7 +201,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
     internal suspend fun homeMetadata(url: String): VideoDetail = searchMetadata(url, includeOriginal = true, home = true)
 
     private suspend fun searchMetadata(url: String, includeOriginal: Boolean, home: Boolean = false): VideoDetail {
-        val document=page(PageRequest(url, allowNotFound = requiresListingReview))
+        val document=page(PageRequest(url, allowNotFound = if (home) requiresListingReview else requiresSearchReview))
         if (document.attr("data-response-code") in setOf("404", "410")) {
             throw ErrorLoadingException("Видео удалено или недоступно")
         }

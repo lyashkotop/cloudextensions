@@ -349,3 +349,37 @@ internal fun testSparseProviderFillsFromNextSourcePage() = runBlocking {
         poster.delete()
     }
 }
+
+internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
+    val poster = File.createTempFile("strict-search", ".png")
+    val origin = "https://strict-search.example"
+    val source = object : MainAPI(), SearchPolicy {
+        override val translateQueries = false
+        override val requiresSearchReview = true
+
+        override suspend fun search(query: String, page: Int): SearchResponseList =
+            newSearchResponseList((1..12).map { id ->
+                newMovieSearchResponse("Video $id", "$origin/$id", TvType.NSFW) {
+                    posterUrl = poster.toURI().toString()
+                }
+            }, false)
+
+        override suspend fun load(url: String): LoadResponse {
+            val id = url.substringAfterLast('/').toInt()
+            if (id == 11) throw java.io.IOException("No detail response")
+            return newMovieLoadResponse("Video $id", url, TvType.NSFW, url) {
+                if (id == 10) tags = listOf("scat")
+            }
+        }
+    }
+    try {
+        val api = ReliableProvider(source, "Xnxx")
+        val first = api.search("videos", 1)
+        val second = if (first.hasNext) api.search("videos", 2).items else emptyList()
+        val ids = (first.items + second).map { it.url.substringAfterLast('/').toInt() }
+        check(ids.toSet() == (1..12).filterNot { it in 10..11 }.toSet()) { "Unexpected strict search results: $ids" }
+        check(ids.size == 10)
+    } finally {
+        poster.delete()
+    }
+}

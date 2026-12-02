@@ -11,6 +11,7 @@ private fun verify(value:Boolean,message:String){checks++;check(value){message}}
 fun main(args:Array<String>) {
     testSearchPaging()
     testSparseProviderFillsFromNextSourcePage()
+    testStrictSearchSkipsUnverifiedCards()
     testSearchPageWindow()
     testSmallSearchCache()
     testCategoryWithoutSearchResults()
@@ -50,6 +51,14 @@ fun main(args:Array<String>) {
         "xHamster allows HD while keeping the general tag filter")
     verify(!ContentPolicy.accepts("A sample", listOf("PIERCED-COCK")) &&
         ContentPolicy.accepts("Pierced cock in a title"), "pierced cock is blocked in tags only")
+    verify(!ContentPolicy.accepts("Example", listOf("#FAT"), source = "HurtSex") &&
+        ContentPolicy.accepts("Fat", listOf("fatty"), source = "HurtSex") &&
+        ContentPolicy.accepts("Example", listOf("fat"), source = "Xnxx"), "HurtSex blocks the exact fat tag")
+    verify(!ContentPolicy.accepts("Wanking", source = "BDSMStreak") &&
+        !ContentPolicy.accepts("Example", listOf("Wanking"), source = "BDSMStreak") &&
+        !ContentPolicy.accepts("Example", description = "A wanking example", source = "BDSMStreak") &&
+        ContentPolicy.accepts("Wanking", listOf("wanking"), source = "HurtSex"),
+        "BDSM Streak blocks wanking in search and detail text")
     verify(!ContentPolicy.accepts("Sample", listOf("#Gags"), source = "BoundHub") &&
         ContentPolicy.accepts("Gags", source = "BoundHub") &&
         ContentPolicy.accepts("Sample", listOf("Gags"), source = "TubeSafari"),

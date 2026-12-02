@@ -102,15 +102,20 @@ object ContentPolicy {
     private val blocked = Regex("""(?iu)(?<![\p{L}\p{N}])(?:$blockedPatterns)(?![\p{L}\p{N}])""")
     private val blockedTag = Regex("""(?iu)(?<![\p{L}\p{N}])(?:pee|drain|farting|толстушки|urethra|eat[\s_-]+poop|high[\s_-]+heels)(?![\p{L}\p{N}])""")
     private val piercedCock = Regex("""(?iu)(?<![\p{L}\p{N}])pierced[\s_-]+cock(?![\p{L}\p{N}])""")
+    private val wanking = Regex("""(?iu)(?<![\p{L}\p{N}])wanking(?![\p{L}\p{N}])""")
     private val strictSiteTags = mapOf(
         "BDSMStreak" to setOf("cbt", "femdom", "cbtfemdom"),
         "BDSMX" to setOf("femdom"),
         "BoundHub" to setOf("gags"),
+        "HurtSex" to setOf("fat"),
         "Strip2" to setOf("дрока члена", "дрочка члена"),
     )
     private val blockedDescription = Regex("""(?iu)(?<![\p{L}\p{N}])hentai(?![\p{L}\p{N}])""")
     fun accepts(title: String, tags: List<String> = emptyList(), description: String? = null, source: String? = null): Boolean {
         if (!enabled) return true
+        if (source == "BDSMStreak" &&
+            (wanking.containsMatchIn(title) || tags.any(wanking::containsMatchIn) || wanking.containsMatchIn(description.orEmpty()))
+        ) return false
         val sourceTags = strictSiteTags[source].orEmpty()
         if (tags.any { piercedCock.containsMatchIn(it) || Metadata.clean(it).trimStart('#').trim().lowercase() in sourceTags }) {
             return false
