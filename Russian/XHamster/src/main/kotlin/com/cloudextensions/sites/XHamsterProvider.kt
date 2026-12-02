@@ -50,7 +50,8 @@ class XHamsterProvider : RussianProvider(
         val address = original.baseUri().toHttpUrlOrNull() ?: return result
         if (Metadata.emptySearch(original, request) || !SearchListingEvidence.xHamsterSearchRoute(requested, address)) return result
         val state = EmbeddedPlayers.initials(original) ?: return result
-        val items = SearchListingEvidence.xHamsterResults(state, original.attr("data-response-code")) ?: return result
+        val term = requested.pathSegments.last(String::isNotBlank)
+        val items = SearchListingEvidence.xHamsterResults(state, term, original.attr("data-response-code")) ?: return result
         result.setBaseUri(original.baseUri())
         val listing = result.body().appendElement("section").attr("id", "cloudextensions-video-results")
         for (i in 0 until items.length()) {
@@ -70,7 +71,8 @@ class XHamsterProvider : RussianProvider(
         val nextPage = pagination?.optInt("next") ?: 0
         val template = pagination?.optString("pageLinkTemplate").orEmpty()
         val nextUrl = template.replace("{#}", nextPage.toString()).toHttpUrlOrNull()
-        if (nextPage > (pagination?.optInt("active") ?: 0) && nextUrl != null && nextUrl.host == address.host &&
+        val lastPage = pagination?.optInt("maxPages") ?: 0
+        if (nextPage in ((pagination?.optInt("active") ?: 0) + 1)..lastPage && nextUrl != null && nextUrl.host == address.host &&
             nextUrl.encodedPath == address.encodedPath
         ) listing.appendElement("a").attr("rel", "next").attr("href", nextUrl.toString())
         return result

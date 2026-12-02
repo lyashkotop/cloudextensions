@@ -144,6 +144,9 @@ internal fun testSearchPaging() {
             val prosto = ReliableProvider(noisy, "ProstoPorno")
             check(prosto.search("girlfriend", 1).ids() == (1..6).toList())
             check(noisy.requests.toSet() == setOf("подруга" to 1, "girlfriend" to 1))
+            val hamster = SearchCatalogue(poster.toURI().toString())
+            check(ReliableProvider(hamster, "XHamster").search("girlfriend", 1).ids() == (1..6).toList())
+            check(hamster.requests == listOf("girlfriend" to 1))
             check(plugin.search("absent942", 1).let { it.items.isEmpty() && !it.hasNext })
 
             val slowCatalogue = SlowTranslationCatalogue(poster.toURI().toString())

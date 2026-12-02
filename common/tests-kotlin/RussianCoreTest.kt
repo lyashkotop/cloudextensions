@@ -88,16 +88,20 @@ fun main(args:Array<String>) {
         !SearchListingEvidence.xHamsterSearchRoute(coco, "https://example.com/search/coco".toHttpUrl()),
         "xHamster accepts the canonical spelling of the same search term")
     val suggestionsOnly = JSONObject()
+        .put("searchScope", "video")
+        .put("entity", JSONObject().put("queryOrig", "egshjsndvedjdjjsnxnd").put("total", 0))
         .put("searchResult", JSONObject().put("videoThumbProps", realThumbs))
-        .put("searchTitleSummaryComponent", JSONObject().put("resultCount", "0 результатов"))
-    verify(SearchListingEvidence.xHamsterResults(suggestionsOnly) == null,
-        "xHamster returns no search results for a popular fallback grid")
-    suggestionsOnly.getJSONObject("searchTitleSummaryComponent").put("resultCount", "1 результат")
-    verify(SearchListingEvidence.xHamsterResults(suggestionsOnly)?.length() == 1,
+        .put("searchTitleSummaryComponent", JSONObject().put("resultCount", "46 результатов"))
+    verify(SearchListingEvidence.xHamsterResults(suggestionsOnly, "egshjsndvedjdjjsnxnd", "200") == null,
+        "xHamster discards fallback cards and the page counter when the search entity has no matches")
+    suggestionsOnly.getJSONObject("entity").put("queryOrig", "coco").put("total", 46)
+    verify(SearchListingEvidence.xHamsterResults(suggestionsOnly, "Coco", "200")?.length() == 1,
         "xHamster retains the real result grid when the source reports a match")
+    verify(SearchListingEvidence.xHamsterResults(suggestionsOnly, "egshjsndvedjdjjsnxnd", "200") == null,
+        "xHamster rejects a result grid identifying a different query")
     val nonsense = "https://ru.xhamster.com/search/evndjdhdhdhb".toHttpUrl()
     verify(SearchListingEvidence.xHamsterSearchRoute(nonsense, nonsense) &&
-        SearchListingEvidence.xHamsterResults(suggestionsOnly, "404") == null,
+        SearchListingEvidence.xHamsterResults(suggestionsOnly, "coco", "404") == null,
         "xHamster rejects fallback cards on a 404 at the requested search address")
     val heavyLatest = (1..24).map(Int::toString).toSet()
     val heavyRotated = (3..26).reversed().map(Int::toString).toSet()

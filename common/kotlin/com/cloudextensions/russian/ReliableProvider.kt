@@ -659,6 +659,7 @@ class ReliableProvider(
         val russianOnly = policy?.russianTitlesOnly == true
         val translates = bilingual && policy?.translateQueries != false &&
             (source as? AdaptedProvider)?.translateQueries != false &&
+            (providerId != "XHamster" || originalIsRussian) &&
             !(russianOnly && Translation.target(query) == "en") && !(preferRussianSearch && originalIsRussian)
         val forms = aliases.ifEmpty { if (translates) Translation.searchForms(query, providerId) else emptySet() }
             .filterNot { russianOnly && Translation.target(it) == "ru" }

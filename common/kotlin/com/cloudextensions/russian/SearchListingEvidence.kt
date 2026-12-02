@@ -25,11 +25,18 @@ object SearchListingEvidence {
             original.last().equals(destination.last(), ignoreCase = true)
     }
 
-    /** xHamster's suggestions and popular videos are separate from its result count and list. */
-    fun xHamsterResults(state: JSONObject, responseCode: String = ""): JSONArray? {
+    /** The search entity identifies the query and counts its matches independently of page widgets. */
+    fun xHamsterResults(state: JSONObject, requestedQuery: String, responseCode: String = ""): JSONArray? {
         if (responseCode.isNotEmpty() && responseCode.toIntOrNull() !in 200..299) return null
-        val count = state.optJSONObject("searchTitleSummaryComponent")?.optString("resultCount").orEmpty()
-        if (count.none { it in '1'..'9' }) return null
+        fun normalize(query: String) = Metadata.clean(query.replace('+', ' '))
+        val term = normalize(requestedQuery)
+        val entity = state.optJSONObject("entity") ?: return null
+        if (state.optString("searchScope") != "video" || term.isBlank() || entity.optLong("total") <= 0) return null
+        val query = normalize(entity.optString("queryOrig"))
+        val uncorrected = normalize(entity.optString("queryUncorrected"))
+        if (!query.equals(term, ignoreCase = true) ||
+            uncorrected.isNotBlank() && !uncorrected.equals(term, ignoreCase = true)
+        ) return null
         return state.optJSONObject("searchResult")?.optJSONArray("videoThumbProps")
             ?.takeIf { it.length() > 0 }
     }
