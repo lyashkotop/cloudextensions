@@ -16,6 +16,12 @@ fun main(args:Array<String>) {
     testSmallSearchCache()
     testCategoryWithoutSearchResults()
     testRecommendations()
+    val bdsmSearchShell = """<div class="search-page"><div class="videos-page" id="found"></div>
+        <div class="recommendations"><div class="videos-page"></div></div><div class="videos-page trending"></div></div>"""
+    verify(SearchListingEvidence.bdsmPornSearchGrid(Jsoup.parse(bdsmSearchShell))?.id() == "found" &&
+        SearchListingEvidence.bdsmPornSearchGrid(Jsoup.parse(bdsmSearchShell.replace(
+            """<div class="videos-page" id="found"></div>""", ""
+        ))) == null, "BDSM-Porn only accepts the result grid and skips recommendations and trends")
     testCardOpensFromRunningPrefetch()
     val partnerSpec = SiteSpec("TubeBDSM", "Aggregator", "https://example.org", ".card", "a", ".title", emptyList())
     val partnerHtml = Jsoup.parse("""

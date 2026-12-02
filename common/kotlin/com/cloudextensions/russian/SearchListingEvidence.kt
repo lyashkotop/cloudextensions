@@ -3,8 +3,18 @@ package com.cloudextensions.russian
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 object SearchListingEvidence {
+    fun bdsmPornSearchGrid(page: Document): Element? =
+        page.select(".search-page > .videos-page").filter { grid ->
+            grid.closest(".related, .recommendations, .trending, .popular, .suggestions, #feed, #related, #trending, #popular, aside") == null
+        }.singleOrNull()
+
+    fun matchesBdsmListing(title: String, url: String, matches: (String) -> Boolean): Boolean =
+        matches(title) || Metadata.cardTags(url).any(matches)
+
     /** xHamster's suggestions and popular videos are separate from its result count and list. */
     fun xHamsterResults(state: JSONObject): JSONArray? {
         val count = state.optJSONObject("searchTitleSummaryComponent")?.optString("resultCount").orEmpty()

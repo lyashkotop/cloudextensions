@@ -19,6 +19,7 @@ fun main(args: Array<String>) {
         89 to "Порка, посторонняя рекомендация", 90 to "Порка в трендах",
         91 to "Порка, проверка скрытого тега", 92 to "Порка, временно недоступная карточка",
         93 to "Голая — пример совпадения", 94 to "Похожее видео из карточки", 95 to "Ещё одно похожее видео",
+        96 to "Совпадение только по тегу",
     )
     val workers = Executors.newFixedThreadPool(12)
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -26,7 +27,8 @@ fun main(args: Array<String>) {
     val requested = ConcurrentHashMap.newKeySet<Pair<String, Int>>()
     val mode = args.first()
     fun cards(vararg ids: Int) = ids.joinToString("") { id ->
-        """<div class="video"><a href="/video/$id"><h3><span class="title">${titles.getValue(id)}</span></h3></a></div>"""
+        val tag = if (id == 96) """<span data-tag="порка"></span>""" else ""
+        """<div class="video"><a href="/video/$id"><h3><span class="title">${titles.getValue(id)}</span></h3>$tag</a></div>"""
     }
     fun pager(path: String, next: Int) = """<a class="pagenav" href="$path?page=$next">$next</a>"""
     fun search(results: String, controls: String = "") =
@@ -60,6 +62,10 @@ fun main(args: Array<String>) {
                 4 -> search(cards(9))
                 else -> search("")
             }
+            path == "/search" && mode == "feed" ->
+                """<div class="search-page"><div class="videos-page">${cards(1)}</div>
+                <div class="videos-page trending">${cards(90)}</div></div>"""
+            path == "/videos/feed" && mode == "feed" -> cards(96, 88, 1)
             path == "/search" -> search(cards(1, 2))
             path == "/videos/trending" && mode == "catalogue" -> cards(90)
             path == "/spanking" && mode == "catalogue" -> when (page) {
@@ -85,6 +91,14 @@ fun main(args: Array<String>) {
                     val saved = raw.search("парень", 1)
                     println("saved results=${saved.items.size}")
                     check(saved.items.size > 2)
+                    return@withTimeout
+                }
+                if (mode == "feed") {
+                    val first = raw.search("порка", 1)
+                    check(first.items.map { it.url.substringAfterLast('/') } == listOf("1", "96") && !first.hasNext)
+                    val empty = raw.search("qxzv947pkn", 1)
+                    check(empty.items.isEmpty() && !empty.hasNext)
+                    println("PASS real search grid, source tag, pagination and no-match")
                     return@withTimeout
                 }
                 val api = ReliableProvider(raw)

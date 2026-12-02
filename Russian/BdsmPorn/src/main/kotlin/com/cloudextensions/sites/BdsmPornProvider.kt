@@ -35,6 +35,8 @@ private const val SPARSE_SEARCH_TARGET = 8
 private const val SEARCH_SECTION_LOOKAHEAD = 3
 private const val SECTION_START_DELAY_MS = 2_600L
 private const val SEARCH_TIMEOUT_MS = 14_000L
+private val searchFeed = Section("Подборка", "/videos/feed")
+private const val NATIVE_RESULTS = ".search-result-native"
 
 class BdsmPornProvider : RussianProvider(
     SiteSpec(
@@ -44,7 +46,7 @@ class BdsmPornProvider : RussianProvider(
         cards = ".video:has(> a[href*=/video/])",
         link = "a[href*=/video/]",
         titleSelector = "h3 .title",
-        searchContainer = ".search-result-native",
+        searchContainer = NATIVE_RESULTS,
         detailTitleSelector = ".video-header h1",
         titleLanguage = "ru",
         tagSelector = ".description .tags a[href], .description .tags-alt a[href]",
@@ -56,6 +58,11 @@ class BdsmPornProvider : RussianProvider(
             Section("Порка", "/spanking"),
             Section("Связывание", "/bondage"),
             Section("Садомазо", "/sadomaso"),
+        ),
+        searchSections = listOf(
+            Section("Фистинг", "/fisting"),
+            Section("Групповое", "/group"),
+            Section("Секс-игрушки", "/sex-toys"),
         ),
     ),
 ) {
@@ -70,7 +77,9 @@ class BdsmPornProvider : RussianProvider(
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val listing = super.getMainPage(page, request)
-        if (page in 1..4 && spec.sections.any { it.path == request.data } && listing.items.any { it.list.isNotEmpty() }) {
+        if (page in 1..4 && (request.data == searchFeed.path || spec.sections.any { it.path == request.data }) &&
+            listing.items.any { it.list.isNotEmpty() }
+        ) {
             savedSections[request.data to page] = SavedSection(System.nanoTime(), listing)
         }
         return listing
@@ -84,7 +93,7 @@ class BdsmPornProvider : RussianProvider(
         suspend fun nativeMatches(query: String): Result<SearchResponseList> = try {
             val result = RequestLimits.required("Поиск", SEARCH_TIMEOUT_MS) { super.search(query, page) }
             // A successful search URL can still contain cards from a suggested category.
-            val matches = result.items.filter { matchesTitle(it.name) }
+            val matches = result.items.filter { SearchListingEvidence.matchesBdsmListing(it.name, it.url, matchesTitle) }
             Result.success(newSearchResponseList(matches, result.hasNext))
         } catch (e: CancellationException) {
             throw e
@@ -112,7 +121,7 @@ class BdsmPornProvider : RussianProvider(
             // Give the native search a head start before scanning the catalogue.
             val quick = withTimeoutOrNull(SECTION_START_DELAY_MS) { native.await().getOrNull() }
             if (quick != null && quick.items.size >= SEARCH_BATCH_SIZE) emptyMap()
-            else searchSections(spec.sections.filterNot { it.path == "/videos/trending" }, page)
+            else searchSections(spec.sections.filterNot { it.path == "/videos/trending" } + searchFeed, page)
         }
         val nativeResult = native.await()
         val original = nativeResult.getOrNull()
@@ -123,7 +132,9 @@ class BdsmPornProvider : RussianProvider(
         val combined = original?.items.orEmpty().associateByTo(linkedMapOf()) { Metadata.catalogueKey(spec.id, it.url) }
         fun addMatches(catalogues: Collection<HomePageResponse>) {
             for (listing in catalogues) for (row in listing.items) for (card in row.list) {
-                if (matchesTitle(card.name)) combined.getOrPut(Metadata.catalogueKey(spec.id, card.url)) { card }
+                if (SearchListingEvidence.matchesBdsmListing(card.name, card.url, matchesTitle)) {
+                    combined.getOrPut(Metadata.catalogueKey(spec.id, card.url)) { card }
+                }
             }
         }
         var catalogues = sections.await()
@@ -189,6 +200,9 @@ class BdsmPornProvider : RussianProvider(
                             declaration.substringAfter(':').trim().equals("none", ignoreCase = true)
                     }
                 }.forEach { it.remove() }
+                if (isSearchResult(this, request) && selectFirst(NATIVE_RESULTS) == null) {
+                    SearchListingEvidence.bdsmPornSearchGrid(this)?.addClass(NATIVE_RESULTS.removePrefix("."))
+                }
             }
             selectFirst(".video-header h1")?.children()?.remove()
             val publishers = setOf(requested.host, "bdsm-porn.cc", "ru.bdsm-porn.cc")
