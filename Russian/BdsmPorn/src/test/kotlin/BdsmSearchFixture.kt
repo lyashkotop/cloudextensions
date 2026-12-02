@@ -18,9 +18,9 @@ fun main(args: Array<String>) {
         9 to "Ещё одна порка", 88 to "Ролик про порок",
         89 to "Порка, посторонняя рекомендация", 90 to "Порка в трендах",
         91 to "Порка, проверка скрытого тега", 92 to "Порка, временно недоступная карточка",
-        93 to "Голая — пример совпадения", 94 to "Похожее видео из карточки", 95 to "Ещё одно похожее видео",
+        93 to "Голые — пример совпадения", 94 to "Похожее видео из карточки", 95 to "Ещё одно похожее видео",
         96 to "Совпадение только по тегу",
-    )
+    ) + (100..112).associateWith { "Похожее видео $it" }
     val workers = Executors.newFixedThreadPool(12)
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     server.executor = workers
@@ -43,7 +43,7 @@ fun main(args: Array<String>) {
             path.startsWith("/video/") -> {
                 val id = path.substringAfterLast('/').toInt()
                 val tags = if (id == 91) """<div class="description"><div class="tags"><a href="/tag/hentai">hentai</a></div></div>""" else ""
-                val similar = if (id == 93) """<div class="video-page"><div class="videos-page">${cards(93, 94, 95, 94)}</div></div>""" else ""
+                val similar = if (id == 93) """<div class="video-page"><div class="videos-page">${cards(93, 94, 95, 94, *(100..112).toList().toIntArray())}</div></div>""" else ""
                 """<div class="video-header"><h1>${titles.getValue(id)}</h1></div>$tags$similar"""
             }
             path == "/search" && mode == "archive" && query == "парень" -> {
@@ -105,8 +105,8 @@ fun main(args: Array<String>) {
                 if (mode == "sparse") {
                     val result = api.search("голая", 1)
                     val ids = result.items.map { it.url.substringAfterLast('/').toInt() }
-                    check(ids == listOf(93, 94, 95)) { "Expected the match followed by its related videos, got $ids" }
-                    println("PASS one search match followed by both detail recommendations")
+                    check(ids == listOf(93, 94, 95) + (100..112)) { "Expected the match followed by all unique related videos, got $ids" }
+                    println("PASS one search match followed by all 15 detail recommendations")
                     return@withTimeout
                 }
                 val first = api.search("порка", 1)

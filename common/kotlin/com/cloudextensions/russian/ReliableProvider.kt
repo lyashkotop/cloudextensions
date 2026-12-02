@@ -758,8 +758,6 @@ class ReliableProvider(
     }
 
     private suspend fun findSearchRecommendations(card: SearchResponse): List<SearchResponse> {
-        cachedCard(CardKey(card.url, ContentPolicy.enabled))?.recommendations
-            ?.takeIf { it.isNotEmpty() }?.let { return it }
         val native = source as? RussianProvider
         if (native != null) {
             val related = RequestLimits.optional(3_500L) {
@@ -767,6 +765,8 @@ class ReliableProvider(
             }.orEmpty()
             if (related.isNotEmpty()) return related
         }
+        cachedCard(CardKey(card.url, ContentPolicy.enabled))?.recommendations
+            ?.takeIf { it.isNotEmpty() }?.let { return it }
         return RequestLimits.optional(2_000L) { load(card.url).recommendations.orEmpty() }.orEmpty()
     }
 
@@ -774,7 +774,6 @@ class ReliableProvider(
         val matched = matches.flatMap(::listingKeys).toSet()
         return distinctListings(related).asSequence()
             .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) && listingKeys(it).none(matched::contains) }
-            .take(RECOMMENDATION_LIMIT)
             .toList()
     }
 

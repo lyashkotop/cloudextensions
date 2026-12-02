@@ -53,6 +53,7 @@ object SearchListingEvidence {
     private val bdsmPornRussian = Regex("""русск(?:ая|ую|ой|ие|их|ий|ое|ого|им|ими|ом)|russian""")
     private val bdsmPornHumiliation = Regex("""униж\p{L}+|униз\p{L}+|humiliat\p{L}+""")
     private val bdsmPornSlut = Regex("""шлюх(?:а|и|у|е|ой|ою|ам|ами|ах)?|sluts?|whores?""")
+    private val bdsmPornNudity = Regex("""гол(?:ая|ую|ой|ою|ые|ых|ыми|ым|ому|ого|ый|ое|ом)|наг(?:ая|ую|ой|ие|их|ими|ый|ое)|обнаж[её]нн(?:ая|ую|ой|ые|ых|ыми|ый|ое)|naked|nudes?""")
     private val bdsmPornSpanking = Regex(
         """порк(?:а|и|е|у|ой|ою|ам|ами|ах)|(?:вы)?пор(?:оть|ол[аио]?|от[аоы]?)|порют|spank(?:s|ed|ing)?|whip(?:s|ped|ping)?""",
     )
@@ -67,6 +68,7 @@ object SearchListingEvidence {
             term in Translation.bdsmPornHumiliationForms -> bdsmPornHumiliation
             "порка" in aliases || bdsmPornSpanking.matches(term) -> bdsmPornSpanking
             term in Translation.bdsmPornSlutForms -> bdsmPornSlut
+            bdsmPornNudity.matches(term) -> bdsmPornNudity
             else -> null
         }
         val forms = if (term in Translation.bdsmPornPiperForms) Translation.bdsmPornPiperForms else setOf(term)
