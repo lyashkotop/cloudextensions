@@ -40,7 +40,7 @@ private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
 private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 5_500L
 private val higherReviewConcurrency = setOf(
-    "HurtSex", "PornVideos", "RoughXXXTube", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx",
+    "HurtSex", "PornVideos", "RoughXXXTube", "Strip2", "ThisVid", "TubeBDSM", "TubeSafari", "Vpoisk", "XHamster", "Xnxx",
 )
 private const val SEARCH_PAGE_SIZE = 20
 private const val FIRST_PAGE_EXTRA_MS = 1_200L
@@ -433,7 +433,7 @@ class ReliableProvider(
                                 withContext(Network.CacheDetail) {
                                     reviewedCards(visible.take(24), reviewDeadline, returnAfter = 6, home = true)
                                 }
-                            "PornVideos", "RoughXXXTube" ->
+                            "PornVideos", "RoughXXXTube", "Strip2" ->
                                 reviewedCards(visible.take(20), reviewDeadline, returnAfter = 6)
                             else -> reviewedCards(visible, reviewDeadline)
                         }
@@ -1217,6 +1217,11 @@ class ReliableProvider(
         val initialRecommendations = result.recommendations.orEmpty()
         val recommendations = async {
             val visible = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false))
+            if (providerId == "Strip2" && ContentPolicy.enabled) {
+                val deadline = System.nanoTime() + 1_500_000_000L
+                val verified = withContext(Network.CacheDetail) { reviewedCards(visible, deadline, returnAfter = 6) }
+                return@async verified to emptyList()
+            }
             var pending = emptyList<SearchResponse>()
             val checked = if (!ContentPolicy.enabled) visible else {
                 val deadline = System.nanoTime() + RECOMMENDATION_REVIEW_MS * 1_000_000L

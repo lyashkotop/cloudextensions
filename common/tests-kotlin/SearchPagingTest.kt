@@ -380,6 +380,7 @@ internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
             if (id == 11) throw java.io.IOException("No detail response")
             return newMovieLoadResponse("Video $id", url, TvType.NSFW, url) {
                 if (id == 10) tags = listOf("scat")
+                if (id == 12) tags = listOf("дрочка члена")
             }
         }
     }
@@ -390,6 +391,12 @@ internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
         val ids = (first.items + second).map { it.url.substringAfterLast('/').toInt() }
         check(ids.toSet() == (1..12).filterNot { it in 10..11 }.toSet()) { "Unexpected strict search results: $ids" }
         check(ids.size == 10)
+
+        val strip2 = ReliableProvider(source, "Strip2")
+        val stripFirst = strip2.search("videos", 1)
+        val stripSecond = if (stripFirst.hasNext) strip2.search("videos", 2).items else emptyList()
+        val stripIds = (stripFirst.items + stripSecond).map { it.url.substringAfterLast('/').toInt() }
+        check(stripIds.sorted() == (1..9).toList()) { "Strip2 leaked a blocked or unverified card: $stripIds" }
     } finally {
         poster.delete()
     }

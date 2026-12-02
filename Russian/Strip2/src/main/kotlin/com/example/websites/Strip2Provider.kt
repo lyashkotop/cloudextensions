@@ -44,6 +44,8 @@ class Strip2Provider: RussianProvider(SiteSpec(
         Section("Rocco Siffredi","/videocat/tag/rocco-siffredi/"),
     )
 )) {
+    override val requiresListingReview = true
+
     private val dimensions = Regex("""(\d+)\s*[×x]\s*(\d+)""")
 
     override fun readMetadata(document: Document): VideoDetail {
