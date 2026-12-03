@@ -240,7 +240,7 @@ final class NoodleService extends StreamingService {
                 final String current = NoodleSite.videoId(document.baseUri());
                 final var collector = new StreamInfoItemsCollector(getServiceId());
                 collector.addAll(NoodleSite.cards(block, "ru", filtering()).stream()
-                        .filter(card -> !card.id().equals(current)).map(NoodleService.this::item).toList());
+                        .filter(card -> !card.id().equals(current)).map(NoodleService.this::item).collect(java.util.stream.Collectors.toList()));
                 return collector;
             }
         };

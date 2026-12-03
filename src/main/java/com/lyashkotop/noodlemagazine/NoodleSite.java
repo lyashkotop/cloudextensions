@@ -11,9 +11,9 @@ import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -42,7 +42,11 @@ final class NoodleSite {
     private NoodleSite() { }
 
     static String encode(final String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+        try {
+            return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
+        } catch (UnsupportedEncodingException e) {
+            throw new AssertionError(e);
+        }
     }
 
     static boolean english(final String text) {
@@ -110,7 +114,7 @@ final class NoodleSite {
         final String id = videoId(original);
         if (id.isEmpty()) throw new ExtractionException("Unknown Noodle Magazine video link");
         final URI initial = siteAddress(original);
-        for (String site : List.of(initial.getScheme() + "://" + initial.getHost(), MIRROR).stream().distinct().toList()) {
+        for (String site : List.of(initial.getScheme() + "://" + initial.getHost(), MIRROR).stream().distinct().collect(java.util.stream.Collectors.toList())) {
             final Response response = downloader.get(site + "/watch/" + id, headers(site, "ru"));
             if (response.responseCode() == 404 || response.responseCode() == 410 || response.responseCode() >= 500) continue;
             requireSuccess(response);
@@ -156,7 +160,7 @@ final class NoodleSite {
                     attr(heading, "title"), attr(link, "title"), text(heading), attr(item.selectFirst("img"), "alt"));
             if (id.isEmpty() || name.isBlank()) continue;
             if (filter && !ContentFilter.accepts(name, item.select("[data-tag], [rel=tag]").stream()
-                    .map(e -> first(e.attr("data-tag"), e.text())).toList(), "")) continue;
+                    .map(e -> first(e.attr("data-tag"), e.text())).collect(java.util.stream.Collectors.toList()), "")) continue;
             unique.putIfAbsent(id, new Card(id, name, url, imageIn(item), seconds(text(item.selectFirst(".duration, .time")))));
         }
         return List.copyOf(unique.values());
@@ -170,7 +174,7 @@ final class NoodleSite {
 
     static List<String> tags(final Document doc) {
         return doc.select("#videoTagsBar a.vtag").eachText().stream().map(String::strip)
-                .filter(s -> !s.isBlank()).distinct().toList();
+                .filter(s -> !s.isBlank()).distinct().collect(java.util.stream.Collectors.toList());
     }
 
     static String description(final Document doc) {
@@ -260,8 +264,13 @@ final class NoodleSite {
         try {
             if (node == null) return "";
             final String raw = JsonParser.object().from(node.attr("data-video-title-translations")).getString(language, "");
-            return ESCAPED_UNICODE.matcher(raw).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(
-                    String.valueOf((char) Integer.parseInt(m.group(1), 16))));
+            final var escapes = ESCAPED_UNICODE.matcher(raw);
+            final var decoded = new StringBuffer();
+            while (escapes.find()) {
+                final String replacement = String.valueOf((char) Integer.parseInt(escapes.group(1), 16));
+                escapes.appendReplacement(decoded, java.util.regex.Matcher.quoteReplacement(replacement));
+            }
+            return escapes.appendTail(decoded).toString();
         } catch (JsonParserException e) {
             return "";
         }

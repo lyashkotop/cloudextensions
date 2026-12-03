@@ -1,8 +1,8 @@
 {
   "pluginId": "com.lyashkotop.noodlemagazine",
   "name": "Noodle Magazine",
-  "versionCode": 1,
-  "versionName": "1.0.0",
+  "versionCode": 2,
+  "versionName": "1.0.1",
   "apiVersion": "1.0",
   "author": "lyashkotop",
   "entryClass": "com.lyashkotop.noodlemagazine.NoodlePlugin",
