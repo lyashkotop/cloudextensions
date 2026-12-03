@@ -100,9 +100,9 @@
     "fileHash": "sha256-fa6cf21da55a0f4da541ecff70091bd2a8fa8ea3ff1310e50b92efcc247c7338"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/346/Perdol.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/349/Perdol.cs3",
     "status": 1,
-    "version": 346,
+    "version": 349,
     "apiVersion": 1,
     "name": "1 · RU · Perdol.net",
     "internalName": "Perdol",
@@ -116,8 +116,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/Perdol.png",
-    "fileSize": 280916,
-    "fileHash": "sha256-c3cef0e7e8a89f300453044022024fe001bd760556365921bbb9c507867f0866"
+    "fileSize": 281260,
+    "fileHash": "sha256-f19f44d7da940d9582a01196edfdd5bf3a9106513e3f2b30a89f8f0c5f919d0f"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/346/ProstoPorno.cs3",
