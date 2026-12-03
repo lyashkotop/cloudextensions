@@ -1,12 +1,12 @@
 {
-  "version": 349,
-  "sourceCommit": "3f27d09471a3b172531faa69fc005545fc07bcb8",
+  "version": 350,
+  "sourceCommit": "c4f64f404b02f8c4050d7a1e329aff36136ca18e",
   "packageLayout": "versioned",
   "plugins": 33,
   "rebuilt": [
-    "Perdol"
+    "BdsmPorn"
   ],
-  "dexClasses": 14107,
+  "dexClasses": 14108,
   "entryRegistrationsValidated": 33,
   "kotlinProviders": 33
 }
