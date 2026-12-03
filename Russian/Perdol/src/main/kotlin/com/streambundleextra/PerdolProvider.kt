@@ -1,10 +1,15 @@
 package com.streambundleextra
 
 import com.cloudextensions.russian.*
+import com.lagradost.cloudstream3.ErrorLoadingException
+import org.jsoup.nodes.Document
+
+private const val PROMO_TITLE = """(?iU)^\s*лучшие\s+модели(?:[^\p{L}\p{N}]+miss\s+russian\s+night\b.*)?[!.…\s]*$"""
+private val promoTitle = Regex(PROMO_TITLE)
 
 class PerdolProvider: RussianProvider(SiteSpec(
     id="Perdol", title="Perdol.net", origin="https://b.perdol.net",
-    cards = """a.card[data-ajax=video][href~=(?i)^(?:https?://(?:[a-z0-9-]+\.)*perdol\.net)?/videos/[0-9]+/]:has(.card__title):not(:has(.card__title:matches((?iu)^\s*лучшие\s+модели[!.… ]*$))):not([title~=(?iu)^\s*лучшие\s+модели[!.… ]*$])""",
+    cards = """a.card[data-ajax=video][href~=(?i)^(?:https?://(?:[a-z0-9-]+\.)*perdol\.net)?/videos/[0-9]+/]:has(.card__title):not(:has(.card__title:matches($PROMO_TITLE))):not([title~=$PROMO_TITLE])""",
     link = "a[href]", titleSelector = ".card__title", searchMode = "path",
     searchContainer = "main .cards[data-block-id=list_videos_common_videos_list]:has(h1:contains(Результаты поиска))",
     tagSelector=".trailer__col .btn-group a[href*=/categor], .trailer__col .btn-group a[href*=/tag]", descriptionSelector="", related="#list_videos_related_videos",
@@ -40,4 +45,10 @@ class PerdolProvider: RussianProvider(SiteSpec(
     )
 )) {
     override val requiresListingReview = true
+
+    override fun readMetadata(document: Document): VideoDetail {
+        val detail = super.readMetadata(document)
+        if (promoTitle.matches(detail.title)) throw ErrorLoadingException("Видео скрыто фильтром категорий")
+        return detail
+    }
 }
