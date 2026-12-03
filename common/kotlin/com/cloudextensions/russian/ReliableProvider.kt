@@ -65,6 +65,10 @@ private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 internal val recommendFromSearch = setOf("Ebalka", "HurtSex", "NoodleMagazine", "PornVideos", "PornoRussia", "TubeBDSM")
 private const val HOME_LOOKAHEAD_MS = 600L
+private const val HOME_LISTING_BUDGET_MS = 5_000L
+private const val HOME_REVIEW_BUDGET_MS = 3_500L
+private const val HOME_REVIEW_BATCH_SIZE = 3
+private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
 private const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
 private const val EXISTING_POSTER_REPAIR_MS = 250L
@@ -80,7 +84,10 @@ class ReliableProvider(
     override var lang:String get()=source.lang;set(value){source.lang=value}
     override val supportedTypes get()=source.supportedTypes
     override val hasMainPage get()=source.hasMainPage
-    override val mainPage get()=source.mainPage
+    private val quickHomepage = HomeCatalogue.supports(providerId)
+    override val mainPage get() = if (quickHomepage && providerId != null) {
+        HomeCatalogue.sections(providerId, mainUrl, source.mainPage)
+    } else source.mainPage
     override val hasQuickSearch get()=source.hasQuickSearch
     override val hasDownloadSupport get()=source.hasDownloadSupport
     override val hasChromecastSupport get()=source.hasChromecastSupport
@@ -277,6 +284,7 @@ class ReliableProvider(
     })
     private fun savedReview(url: String, maxAgeNanos: Long = 300_000_000_000L): Review? =
         reviews[CardKey(videoKey(url), ContentPolicy.enabled)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
+    private val homeReviewPermits = Semaphore(12)
     private fun remainingMillis(deadline: Long) = (deadline - System.nanoTime()) / 1_000_000
 
     private suspend fun review(
@@ -288,16 +296,21 @@ class ReliableProvider(
         } else null
         cached()?.let { return it }
         val result = RequestLimits.optional(remainingMillis(deadline)) {
-            reviewPermits.withPermit {
+            val permits = if (home && quickHomepage) homeReviewPermits else reviewPermits
+            permits.withPermit {
                 cached()?.let { return@withPermit it }
                 val budget = minOf(3500L, remainingMillis(deadline))
                 RequestLimits.optional(budget) {
                     try {
                         val reader = searchMetadataSource
                         if (reader != null) {
-                            val meta = if (home && reader is RussianProvider) reader.homeMetadata(card.url)
-                                else if (!home) aggregateCatalogue { reader.searchMetadata(card.url) }
-                                else reader.searchMetadata(card.url)
+                            val meta = if (home && reader is RussianProvider) {
+                                val original = if (providerId == "TubeBDSM") {
+                                    Metadata.tubeOutboundDestination(card.url)?.takeIf { it.isHttps }?.toString()
+                                } else null
+                                reader.homeMetadata(original ?: card.url)
+                            } else if (!home) aggregateCatalogue { reader.searchMetadata(card.url) }
+                            else reader.searchMetadata(card.url)
                             Review(accepts(meta.title, meta.tags + Metadata.cardTags(card.url), meta.description), null, meta.title)
                         } else {
                             val detail = source.load(card.url) ?: return@optional null
@@ -404,11 +417,65 @@ class ReliableProvider(
         }.awaitAll().filterNotNull()
     }
     private val randomHome = RandomHome(::searchKey)
+    private data class HomeKey(val origin: String, val request: MainPageRequest, val filtered: Boolean)
+    private data class CachedHome(val storedAt: Long, val response: HomePageResponse)
+    private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
+
+    private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> = withContext(Network.CacheDetail) {
+        val deadline = System.nanoTime() + HOME_REVIEW_BUDGET_MS * 1_000_000L
+        val accepted = mutableListOf<SearchResponse>()
+        // Let other rows reach the review queue before checking a long tail of cards here.
+        for (batch in cards.take(12).chunked(HOME_REVIEW_BATCH_SIZE)) {
+            if (accepted.size >= HOME_REVIEW_BATCH_SIZE || remainingMillis(deadline) <= 0) break
+            accepted += Network.catalogue { reviewedCards(batch, deadline, home = true) }
+        }
+        accepted
+    }
+
+    private suspend fun browseHome(page: Int, request: MainPageRequest): HomePageResponse {
+        val key = HomeKey(mainUrl, request, ContentPolicy.enabled)
+        if (page == 1) {
+            recentHome[key]?.let { cached ->
+                if (System.nanoTime() - cached.storedAt < HOME_RESPONSE_CACHE_AGE_NANOS &&
+                    cached.response.items.all { row -> row.list.all { isListable(it.url) } }
+                ) return cached.response
+            }
+        }
+        val result = RequestLimits.optional(HOME_LISTING_BUDGET_MS) {
+            randomHome.page(page, request, alreadyRandom = false, lookAheadMillis = 0) { number ->
+                Network.catalogue {
+                    val query = HomeCatalogue.query(request.data)
+                    if (query == null) source.getMainPage(number, request)
+                    else source.search(query, number)?.let { newHomePageResponse(request.name, it.items, it.hasNext) }
+                }
+            }
+        } ?: return newHomePageResponse(emptyList(), false)
+
+        val rows = coroutineScope {
+            result.items.map { row -> async {
+                val visible = cards(row.list, expandTitles = false, warmPosters = false)
+                val checked = if (requiresListingReview) reviewHomeRow(visible) else visible
+                val leading = checked.take(3)
+                ImagePrefetch.warm(leading, priority = true)
+                if (source is PosterSource) {
+                    leading.filterIsInstance<MovieSearchResponse>().filter { it.posterUrl.isNullOrBlank() }
+                        .forEach(::queuePoster)
+                }
+                row.copy(list = checked)
+            } }.awaitAll().filter { it.list.isNotEmpty() }
+        }
+        val response = newHomePageResponse(rows, result.hasNext && rows.isNotEmpty())
+        if (page == 1 && rows.isNotEmpty() && key.filtered == ContentPolicy.enabled) {
+            recentHome[key] = CachedHome(System.nanoTime(), response)
+        }
+        return response
+    }
 
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", LISTING_TIMEOUT_MS) {
         if (source is OfflineCatalogue) {
             return@required source.getMainPage(page, request) ?: newHomePageResponse(emptyList(), false)
         }
+        if (quickHomepage) return@required browseHome(page, request)
         val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val fastDomashka = providerId == "Domashka"
         val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true

@@ -14,6 +14,7 @@ fun main(args:Array<String>) {
     testSearchPaging()
     testSparseProviderFillsFromNextSourcePage()
     testStrictSearchSkipsUnverifiedCards()
+    testHomeCategoriesAndFirstPage()
     testSearchPageWindow()
     testSmallSearchCache()
     testCategoryWithoutSearchResults()

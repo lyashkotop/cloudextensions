@@ -404,3 +404,39 @@ internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
         poster.delete()
     }
 }
+
+internal fun testHomeCategoriesAndFirstPage() = runBlocking {
+    val calls = mutableListOf<Pair<String, Int>>()
+    val source = object : MainAPI(), SearchPolicy {
+        override var mainUrl = "https://catalogue.example"
+        override val hasMainPage = true
+        override val requiresListingReview = true
+        override val mainPage = mainPageOf("/" to "Latest")
+
+        override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+            calls += request.data to page
+            if (request.data == "/") throw IOException("Feed unavailable")
+            val cards = (1..3).map { id -> newMovieSearchResponse("Video $id", "$mainUrl/$page/$id", TvType.NSFW) }
+            return newHomePageResponse(request.name, cards, hasNext = page == 1)
+        }
+
+        override suspend fun load(url: String): LoadResponse = newMovieLoadResponse("Video", url, TvType.NSFW, url) {
+            if (url.endsWith("/2")) tags = listOf("scat")
+        }
+    }
+    for (preserved in listOf("Domashka", "BdsmPorn", "NoodleMagazine")) {
+        check(ReliableProvider(source, preserved).mainPage == source.mainPage)
+    }
+
+    val api = ReliableProvider(source, "SickJunk")
+    check(api.mainPage.count { it.data.startsWith("/category/") } >= 10)
+    val first = api.mainPage.first()
+    val request = MainPageRequest(first.name, first.data, first.horizontalImages)
+    val result = api.getMainPage(1, request)!!
+    check(result.items.single().list.map { it.url.last() }.toSet() == setOf('1', '3'))
+    check(api.getMainPage(1, request) == result)
+    check(result.hasNext && calls == listOf(request.data to 1))
+    check(api.getMainPage(1, MainPageRequest("Latest", "/", true))!!.items.isEmpty())
+    val continuation = api.getMainPage(2, request)!!
+    check(!continuation.hasNext && continuation.items.single().list.all { "/2/" in it.url })
+}
