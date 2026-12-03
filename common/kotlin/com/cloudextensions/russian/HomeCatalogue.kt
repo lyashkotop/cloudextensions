@@ -12,7 +12,7 @@ internal object HomeCatalogue {
         "BoundHub" to "Amateur Bondage", "DarknessPorn" to "Amateur BDSM", "EPorner" to "Amateur",
         "HcBDSMX" to "Homemade", "HeavyR" to "Lesbian", "HurtSex" to "Vintage",
         "Huyamba" to "Ретро порно фильмы", "PornoMoloko" to "Домашнее", "PornoRussia" to "Фетиш",
-        "PornVideos" to "Anal", "ProstoPorno" to "Домашнее", "RoughXXXTube" to "Популярное",
+        "PornVideos" to "Anal", "ProstoPorno" to "Домашнее", "RoughXXXTube" to "Латекс",
         "SickJunk" to "BDSM", "Strip2" to "Месяц", "ThisVid" to "Amateur", "TubeSafari" to "Latex",
         "Vpoisk" to "Лесбиянки", "XHamster" to "Новинки", "Xnxx" to "Amateur",
     )
@@ -33,7 +33,11 @@ internal object HomeCatalogue {
                 "Домашнее", "БДСМ", "Пары", "Массаж", "Модели", "Ретро", "Лесбиянки", "Фетиш", "Душ", "Ролевые игры",
             ),
             "RoughXXXTube" to searches(
-                "Домашнее", "БДСМ", "Лесбиянки", "Порка", "Массаж", "Фетиш", "Связывание", "Латекс", "Душ", "Ретро",
+                "БДСМ", "Лесбиянки", "Массаж", "Фетиш", "Латекс", "Душ", "Ретро",
+            ) + listOf(
+                Section("Домашнее", SEARCH_PREFIX + "amateur"),
+                Section("Порка", SEARCH_PREFIX + "spanking"),
+                Section("Связывание", SEARCH_PREFIX + "bondage"),
             ),
             "XHamster" to routes("/categories/", "",
                 "homemade" to "Домашнее", "amateur" to "Любительское", "bdsm" to "БДСМ", "massage" to "Массаж",
