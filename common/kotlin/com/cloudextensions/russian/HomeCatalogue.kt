@@ -7,6 +7,9 @@ internal object HomeCatalogue {
     private const val MAX_ROWS = 14
     private const val SEARCH_PREFIX = "home-search:"
     private val preserved = setOf("Domashka", "BdsmPorn", "NoodleMagazine")
+    private val congested = setOf(
+        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari",
+    )
     private val existing = setOf("Ebalka", "Huyamba", "Perdol", "Semyana", "Strip2", "Vpoisk", "TubeSafari")
     private val openingRow = mapOf(
         "BoundHub" to "Amateur Bondage", "DarknessPorn" to "Amateur BDSM", "EPorner" to "Amateur",
@@ -147,6 +150,8 @@ internal object HomeCatalogue {
     }
 
     fun supports(id: String?) = id != null && id !in preserved && (id in existing || id in categories)
+
+    fun needsListingPriority(id: String?) = id in congested
 
     fun query(path: String) = path.takeIf { it.startsWith(SEARCH_PREFIX) }?.removePrefix(SEARCH_PREFIX)
 

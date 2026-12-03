@@ -53,6 +53,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         posterUrl=card.poster
         posterHeaders=Network.headers("${mainUrl.trimEnd('/')}/")
     }
+    protected fun listingTags(url: String): List<String> = Metadata.cardTags(url)
     override suspend fun getMainPage(page: Int,request: MainPageRequest): HomePageResponse {
         require(page>=1)
         val key="${request.data}:$page"

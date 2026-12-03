@@ -41,6 +41,13 @@ object SearchListingEvidence {
             ?.takeIf { it.length() > 0 }
     }
 
+    fun xHamsterCategoryResults(state: JSONObject, slug: String): JSONArray? {
+        val category = state.optJSONObject("channelInfo") ?: return null
+        if (category.optString("type") != "video" || category.optString("slug") != slug) return null
+        return state.optJSONObject("layoutPage")?.optJSONObject("trendingVideoListProps")
+            ?.optJSONArray("videoThumbProps")
+    }
+
     /** HeavyR can swap ads and reorder a latest-uploads grid between two requests. */
     fun heavyRIsFallback(ids: Set<String>, reference: Set<String>): Boolean {
         if (ids.size < 12 || reference.size < 12) return false

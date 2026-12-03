@@ -6,7 +6,9 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.util.Locale
 
 class XHamsterProvider : RussianProvider(
@@ -44,6 +46,9 @@ class XHamsterProvider : RussianProvider(
             headers + ("User-Agent" to catalogueAgent)
         } else headers
         val original = super.page(request.copy(headers = catalogueHeaders))
+        if (section == "categories" && requested.pathSegments.size in 2..3 && requested.pathSegments[1].isNotBlank()) {
+            return categoryPage(requested, original)
+        }
         if (section != "search") return original
         val result = Document.createShell(request.url)
         result.attr("data-response-code", original.attr("data-response-code"))
@@ -54,6 +59,43 @@ class XHamsterProvider : RussianProvider(
         val items = SearchListingEvidence.xHamsterResults(state, term, original.attr("data-response-code")) ?: return result
         result.setBaseUri(original.baseUri())
         val listing = result.body().appendElement("section").attr("id", "cloudextensions-video-results")
+        appendListingCards(listing, items, address)
+        val pagination = state.optJSONObject("pagination")
+        val nextPage = pagination?.optInt("next") ?: 0
+        val template = pagination?.optString("pageLinkTemplate").orEmpty()
+        val nextUrl = template.replace("{#}", nextPage.toString()).toHttpUrlOrNull()
+        val lastPage = pagination?.optInt("maxPages") ?: 0
+        if (nextPage in ((pagination?.optInt("active") ?: 0) + 1)..lastPage && nextUrl != null && nextUrl.host == address.host &&
+            nextUrl.encodedPath == address.encodedPath
+        ) listing.appendElement("a").attr("rel", "next").attr("href", nextUrl.toString())
+        return result
+    }
+
+    private fun categoryPage(requested: okhttp3.HttpUrl, original: Document): Document {
+        val address = original.baseUri().toHttpUrlOrNull()
+        val result = Document.createShell(requested.toString())
+        val status = original.attr("data-response-code")
+        result.attr("data-response-code", status)
+        if (address == null || address.host != requested.host ||
+            address.encodedPath.trimEnd('/') != requested.encodedPath.trimEnd('/') || status.toIntOrNull() !in 200..299
+        ) return result
+        if (original.selectFirst(spec.cards) != null) return original
+
+        val slug = requested.pathSegments[1]
+        val state = EmbeddedPlayers.initials(original) ?: return result
+        val items = SearchListingEvidence.xHamsterCategoryResults(state, slug) ?: return result
+        val listing = result.body().appendElement("section")
+        appendListingCards(listing, items, address)
+        val number = requested.pathSegments.getOrNull(2)?.toIntOrNull() ?: 1
+        if (items.length() >= 40 && number in 1 until Int.MAX_VALUE) {
+            val next = address.newBuilder().encodedPath("/categories/").addPathSegment(slug)
+                .addPathSegment((number + 1).toString()).build()
+            listing.appendElement("a").attr("rel", "next").attr("href", next.toString())
+        }
+        return result
+    }
+
+    private fun appendListingCards(listing: Element, items: JSONArray, address: okhttp3.HttpUrl) {
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
             if (item.optString("videoType") != "video") continue
@@ -67,15 +109,6 @@ class XHamsterProvider : RussianProvider(
                 .attr("alt", title)
             card.appendElement("span").attr("data-duration", item.optString("duration"))
         }
-        val pagination = state.optJSONObject("pagination")
-        val nextPage = pagination?.optInt("next") ?: 0
-        val template = pagination?.optString("pageLinkTemplate").orEmpty()
-        val nextUrl = template.replace("{#}", nextPage.toString()).toHttpUrlOrNull()
-        val lastPage = pagination?.optInt("maxPages") ?: 0
-        if (nextPage in ((pagination?.optInt("active") ?: 0) + 1)..lastPage && nextUrl != null && nextUrl.host == address.host &&
-            nextUrl.encodedPath == address.encodedPath
-        ) listing.appendElement("a").attr("rel", "next").attr("href", nextUrl.toString())
-        return result
     }
 
     private val descriptionBoundary = Regex("""(?<=[.!?])\s+|[\r\n]+""")

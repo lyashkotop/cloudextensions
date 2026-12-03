@@ -104,6 +104,11 @@ fun main(args:Array<String>) {
     verify(SearchListingEvidence.xHamsterSearchRoute(nonsense, nonsense) &&
         SearchListingEvidence.xHamsterResults(suggestionsOnly, "coco", "404") == null,
         "xHamster rejects fallback cards on a 404 at the requested search address")
+    val mobileCategory = JSONObject("""{"channelInfo":{"slug":"homemade","type":"video"},
+        "layoutPage":{"trendingVideoListProps":{"videoThumbProps":[{"id":7}]}}}""")
+    verify(SearchListingEvidence.xHamsterCategoryResults(mobileCategory, "homemade")?.length() == 1 &&
+        SearchListingEvidence.xHamsterCategoryResults(mobileCategory, "vintage") == null,
+        "xHamster reads only the matching mobile category grid")
     val heavyLatest = (1..24).map(Int::toString).toSet()
     val heavyRotated = (3..26).reversed().map(Int::toString).toSet()
     verify(SearchListingEvidence.heavyRIsFallback(heavyRotated, heavyLatest) &&

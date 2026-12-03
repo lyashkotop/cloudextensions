@@ -66,6 +66,7 @@ private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "Tub
 internal val recommendFromSearch = setOf("Ebalka", "HurtSex", "NoodleMagazine", "PornVideos", "PornoRussia", "TubeBDSM")
 private const val HOME_LOOKAHEAD_MS = 600L
 private const val HOME_LISTING_BUDGET_MS = 5_000L
+private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
 private const val HOME_REVIEW_BUDGET_MS = 3_500L
 private const val HOME_REVIEW_BATCH_SIZE = 3
 private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
@@ -85,6 +86,8 @@ class ReliableProvider(
     override val supportedTypes get()=source.supportedTypes
     override val hasMainPage get()=source.hasMainPage
     private val quickHomepage = HomeCatalogue.supports(providerId)
+    private val homeListingPriority = HomeCatalogue.needsListingPriority(providerId)
+    private val homeListingSlots = Semaphore(5)
     override val mainPage get() = if (quickHomepage && providerId != null) {
         HomeCatalogue.sections(providerId, mainUrl, source.mainPage)
     } else source.mainPage
@@ -422,6 +425,15 @@ class ReliableProvider(
     private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
 
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> = withContext(Network.CacheDetail) {
+        if (homeListingPriority) {
+            val deadline = System.nanoTime() + 6_000_000_000L
+            for (batch in cards.take(12).chunked(2)) {
+                if (remainingMillis(deadline) <= 0) break
+                val verified = reviewedCards(batch, deadline, returnAfter = 1, home = true)
+                if (verified.isNotEmpty()) return@withContext verified
+            }
+            return@withContext emptyList()
+        }
         val deadline = System.nanoTime() + HOME_REVIEW_BUDGET_MS * 1_000_000L
         val accepted = mutableListOf<SearchResponse>()
         // Let other rows reach the review queue before checking a long tail of cards here.
@@ -441,15 +453,19 @@ class ReliableProvider(
                 ) return cached.response
             }
         }
-        val result = RequestLimits.optional(HOME_LISTING_BUDGET_MS) {
-            randomHome.page(page, request, alreadyRandom = false, lookAheadMillis = 0) { number ->
-                Network.catalogue {
-                    val query = HomeCatalogue.query(request.data)
-                    if (query == null) source.getMainPage(number, request)
-                    else source.search(query, number)?.let { newHomePageResponse(request.name, it.items, it.hasNext) }
-                }
+        suspend fun fetch() = randomHome.page(page, request, alreadyRandom = homeListingPriority, lookAheadMillis = 0) { number ->
+            Network.catalogue {
+                val query = HomeCatalogue.query(request.data)
+                if (query == null) source.getMainPage(number, request)
+                else source.search(query, number)?.let { newHomePageResponse(request.name, it.items, it.hasNext) }
             }
-        } ?: return newHomePageResponse(emptyList(), false)
+        }
+        val result = if (homeListingPriority) {
+            homeListingSlots.withPermit {
+                RequestLimits.optional(HOME_QUEUED_LISTING_BUDGET_MS) { fetch() }
+            }
+        } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
+        if (result == null) return newHomePageResponse(emptyList(), false)
 
         val rows = coroutineScope {
             result.items.map { row -> async {

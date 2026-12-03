@@ -8,19 +8,28 @@ import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 
 private const val DEFAULT_RUSSIAN_HOST = "29ebalka.ru.actor"
+private const val HOME_SNAPSHOT_MAX_AGE_MS = 86_400_000L
 
 class EbalkaProvider: RussianProvider(SiteSpec(
     id="Ebalka", title="Ebalka", origin="https://$DEFAULT_RUSSIAN_HOST",
@@ -228,9 +237,63 @@ class EbalkaProvider: RussianProvider(SiteSpec(
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val result = RequestLimits.optional(8000) { super.getMainPage(page, request) }
-            ?: return newHomePageResponse(emptyList(), false)
-        val rows = result.items.filter { it.list.isNotEmpty() }.map { row -> row.copy(list = localizeListing(row.list)) }
-        return newHomePageResponse(rows, result.hasNext && rows.isNotEmpty())
+        val rows = result?.items.orEmpty().filter { it.list.isNotEmpty() }
+            .map { row -> row.copy(list = localizeListing(row.list)) }
+        if (page == 1 && spec.sections.any { it.path == request.data }) {
+            val file = ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-home/${request.data.hashCode()}.json") }
+            if (file != null) {
+                if (result == null) return readHomeSnapshot(file, request)
+                if (rows.isNotEmpty()) saveHomeSnapshot(file, request.data, rows.flatMap { it.list })
+            }
+        }
+        return newHomePageResponse(rows, result?.hasNext == true && rows.isNotEmpty())
+    }
+
+    private suspend fun readHomeSnapshot(file: File, request: MainPageRequest): HomePageResponse = withContext(Dispatchers.IO) {
+        val empty = newHomePageResponse(emptyList(), false)
+        if (!file.isFile || file.length() !in 1..262_144 ||
+            System.currentTimeMillis() - file.lastModified() !in 0..HOME_SNAPSHOT_MAX_AGE_MS) {
+            return@withContext empty
+        }
+        val data = try { JSONObject(file.readText()) } catch (_: IOException) { return@withContext empty }
+        catch (_: org.json.JSONException) { return@withContext empty }
+        val cards = data.optJSONArray("cards")?.takeIf { data.optString("route") == request.data }
+            ?: return@withContext empty
+        val visible = (0 until cards.length()).mapNotNull { index ->
+            val card = cards.optJSONObject(index) ?: return@mapNotNull null
+            val url = card.optString("url")
+            val address = url.toHttpUrlOrNull() ?: return@mapNotNull null
+            if (!(russianHost.matches(address.host) && videoId(address) != null ||
+                    address.host == englishHost && address.pathSegments.firstOrNull() == "video")) return@mapNotNull null
+            val name = card.optString("title")
+            val tags = card.optJSONArray("tags") ?: JSONArray()
+            if (name.isBlank() || !ContentPolicy.accepts(name, (0 until tags.length()).map(tags::optString), source = spec.id)) {
+                return@mapNotNull null
+            }
+            newMovieSearchResponse(name, url, TvType.NSFW) {
+                posterUrl = Metadata.imageUrl(url, card.optString("poster"))
+                posterHeaders = Network.imageHeaders(posterUrl, url)
+            }
+        }
+        if (visible.isEmpty()) empty else newHomePageResponse(request.name, visible, false)
+    }
+
+    private suspend fun saveHomeSnapshot(file: File, route: String, cards: List<SearchResponse>) = withContext(Dispatchers.IO) {
+        val entries = cards.take(24).map { card ->
+            JSONObject().put("title", card.name).put("url", card.url).put("poster", card.posterUrl)
+                .put("tags", JSONArray(listingTags(card.url)))
+        }
+        try {
+            val folder = checkNotNull(file.parentFile)
+            folder.mkdirs()
+            val temporary = File.createTempFile("row-", ".tmp", folder)
+            try {
+                temporary.writeText(JSONObject().put("route", route).put("cards", JSONArray(entries)).toString())
+                temporary.renameTo(file)
+            } finally {
+                temporary.delete()
+            }
+        } catch (_: IOException) { /* The live row is already available. */ }
     }
 
     private suspend fun localizeListing(cards: List<SearchResponse>): List<SearchResponse> {
