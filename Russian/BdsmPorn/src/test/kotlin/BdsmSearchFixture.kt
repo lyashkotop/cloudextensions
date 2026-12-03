@@ -1,6 +1,7 @@
 import com.cloudextensions.russian.ContentPolicy
 import com.cloudextensions.russian.ReliableProvider
 import com.cloudextensions.sites.BdsmPornProvider
+import com.lagradost.cloudstream3.MainPageRequest
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -25,6 +26,7 @@ fun main(args: Array<String>) {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     server.executor = workers
     val requested = ConcurrentHashMap.newKeySet<Pair<String, Int>>()
+    val homeRequests = ConcurrentHashMap.newKeySet<Pair<String, Int>>()
     val mode = args.first()
     fun cards(vararg ids: Int) = ids.joinToString("") { id ->
         val tag = if (id == 96) """<span data-tag="порка"></span>""" else ""
@@ -39,6 +41,7 @@ fun main(args: Array<String>) {
         val query = params["q"].orEmpty()
         val path = call.requestURI.path
         if (path == "/search") requested.add(query to page)
+        if (mode == "home") homeRequests.add(path to page)
         val body = when {
             path.startsWith("/video/") -> {
                 val id = path.substringAfterLast('/').toInt()
@@ -67,6 +70,15 @@ fun main(args: Array<String>) {
                 <div class="videos-page trending">${cards(90)}</div></div>"""
             path == "/videos/feed" && mode == "feed" -> cards(96, 88, 1)
             path == "/search" -> search(cards(1, 2))
+            path == "/videos" && mode == "home" -> when (page) {
+                1 -> cards(1).replace("<h3>", """<img src="/cover.jpg"><h3>""") +
+                    cards(91).replace("<h3>", """<span data-tag="hentai"></span><h3>""") + pager(path, 2)
+                else -> cards(2)
+            }
+            path == "/sadomaso" && mode == "home" -> {
+                Thread.sleep(3_100)
+                cards(2)
+            }
             path == "/videos/trending" && mode == "catalogue" -> cards(90)
             path == "/spanking" && mode == "catalogue" -> when (page) {
                 1 -> cards(88) + pager(path, 2)
@@ -77,7 +89,12 @@ fun main(args: Array<String>) {
             else -> "<h1>Раздел</h1>"
         }.encodeToByteArray()
         call.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
-        call.sendResponseHeaders(if (path == "/video/92") 503 else 200, body.size.toLong())
+        val code = when {
+            mode == "home" && path == "/videos/trending" -> 403
+            path == "/video/92" -> 503
+            else -> 200
+        }
+        call.sendResponseHeaders(code, body.size.toLong())
         call.responseBody.use { it.write(body) }
     }
     var status = 0
@@ -102,6 +119,35 @@ fun main(args: Array<String>) {
                     return@withTimeout
                 }
                 val api = ReliableProvider(raw)
+                if (mode == "home") {
+                    fun section(path: String) = api.mainPage.single { it.data == path }.let {
+                        MainPageRequest(it.name, it.data, api.sequentialMainPage)
+                    }
+                    check(api.mainPage.size == 8 && api.mainPage.first().data == "/videos")
+                    val first = api.getMainPage(1, section("/videos"))!!
+                    val live = first.items.single().list.single()
+                    check(first.hasNext && live.url.endsWith("/video/1") && live.posterUrl?.endsWith("/cover.jpg") == true)
+                    val second = api.getMainPage(2, section("/videos"))!!
+                    check(!second.hasNext && second.items.single().list.single().url.endsWith("/video/2"))
+
+                    val trending = section("/videos/trending")
+                    val archived = api.getMainPage(1, trending)!!
+                    check(archived.hasNext && archived.items.single().list.size == 24)
+                    val continuation = api.getMainPage(2, trending)!!.items.single().list
+                    check(continuation.isNotEmpty() && (trending.data to 2) !in homeRequests)
+                    check(continuation.none { item -> archived.items.single().list.any { it.url == item.url } })
+
+                    for (path in listOf("/bondage", "/sadomaso")) {
+                        val category = api.getMainPage(1, section(path))!!.items.single().list.single()
+                        check(raw.isOfflineCategory(category.url))
+                    }
+                    val directory = api.getMainPage(1, section("/categories"))!!.items.single().list
+                    check(directory.size == 194 && directory.all { raw.isOfflineCategory(it.url) })
+                    check(api.load(directory.first().url)?.name == directory.first().name)
+                    check(homeRequests.none { it.first == "/categories" })
+                    println("PASS live home, covers, filtering, pagination, archive on 403/empty/timeout, category directory")
+                    return@withTimeout
+                }
                 if (mode == "sparse") {
                     val result = api.search("голая", 1)
                     val ids = result.items.map { it.url.substringAfterLast('/').toInt() }

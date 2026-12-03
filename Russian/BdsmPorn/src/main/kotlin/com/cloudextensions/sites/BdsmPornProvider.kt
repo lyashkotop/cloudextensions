@@ -46,6 +46,8 @@ private const val SPARSE_SEARCH_TARGET = 8
 private const val SEARCH_SECTION_LOOKAHEAD = 3
 private const val SECTION_START_DELAY_MS = 2_600L
 private const val SEARCH_TIMEOUT_MS = 14_000L
+private const val HOME_FIRST_PAGE_TIMEOUT_MS = 2_500L
+private const val HOME_NEXT_PAGE_TIMEOUT_MS = 6_000L
 private val searchFeed = Section("Подборка", "/videos/feed")
 private const val NATIVE_RESULTS = ".search-result-native"
 
@@ -95,20 +97,12 @@ class BdsmPornProvider : RussianProvider(
     }
     private val offlineListings by lazy { JSONObject(BdsmOfflineData.listings) }
     private val offlineVideoRecords by lazy { JSONArray(BdsmOfflineData.videos) }
-    override val mainPage by lazy {
-        val feeds = listOf(
-            "/categories" to "Все категории",
-            "/videos/feed" to "Подборка",
-            "/videos" to "Новинки",
-            "/videos/trending" to "В тренде",
-        )
-        val nameCounts = (categories.values + feeds.map { it.second }).groupingBy { it }.eachCount()
-        val categoryRows = categories.map { (path, name) ->
-            val label = if (nameCounts.getValue(name) > 1) "$name ($path)" else name
-            categoryAddress(path) to label
-        }
-        mainPageOf(*(feeds + categoryRows).toTypedArray())
-    }
+    private val homeSections = spec.sections + searchFeed
+    private val archivedHomeSections = ConcurrentHashMap.newKeySet<String>()
+    override val mainPage = mainPageOf(
+        *homeSections.map { it.path to it.name }.toTypedArray(),
+        "/categories" to "Все категории",
+    )
 
     private fun categoryAddress(path: String) = mainUrl.toHttpUrl().newBuilder()
         .encodedPath("/categories").addQueryParameter("offline", path).build().toString()
@@ -142,9 +136,24 @@ class BdsmPornProvider : RussianProvider(
             val items = categories.keys.map(::categoryCard)
             return newHomePageResponse(request.name, items, hasNext = false)
         }
-        val path = categoryPath(request.data)
-        val all = offlineVideos(path ?: request.data)
-        if (path != null && all.isEmpty() && page == 1) {
+        val section = request.data
+        if (homeSections.any { it.path == section }) {
+            if (page == 1) {
+                val live = RequestLimits.optional(HOME_FIRST_PAGE_TIMEOUT_MS) { super.getMainPage(page, request) }
+                if (live != null && live.items.any { it.list.isNotEmpty() }) {
+                    archivedHomeSections.remove(section)
+                    return live
+                }
+                archivedHomeSections.add(section)
+            } else if (section !in archivedHomeSections) {
+                return RequestLimits.required("Главная", HOME_NEXT_PAGE_TIMEOUT_MS) {
+                    super.getMainPage(page, request)
+                }
+            }
+        }
+        val path = categoryPath(section) ?: section
+        val all = offlineVideos(path)
+        if (all.isEmpty() && page == 1 && path in categories) {
             return newHomePageResponse(request.name, listOf(categoryCard(path)), hasNext = false)
         }
         val offset = (page - 1L) * 24
