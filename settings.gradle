@@ -2,7 +2,7 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 
-rootProject.name = 'myservice'
+rootProject.name = 'noodle-magazine'
 
 include 'tools'
 
@@ -16,4 +16,9 @@ if (localPropsFile.exists()) {
 def extractorDir = localProps.getProperty('extractorDir')
 if (extractorDir != null) {
     includeBuild(extractorDir)
+}
+
+def nanojsonDir = localProps.getProperty('nanojsonDir')
+if (nanojsonDir != null) {
+    includeBuild(nanojsonDir)
 }

@@ -1,0 +1,21 @@
+{
+  "plugins": [
+    {
+      "apiVersion": "1.0",
+      "package": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/pipepipe/repo/noodle-magazine-1.ppp",
+      "sha256": "35de8fca8c322dc0594a27b94b48ea3d63c8171012a27ccd936f8e10b7ff8f15",
+      "signature": "fWdhG8D+jTy46/+oTMrdIcZdmmkgQQByxE8Ww7czizWzhzSDF0JAVcqluWsVMltM48H4RXRmNLZqlyHaohIgCg==",
+      "nsfw": true,
+      "pluginId": "com.lyashkotop.noodlemagazine",
+      "author": "lyashkotop",
+      "name": "Noodle Magazine",
+      "description": "Noodle Magazine catalogue, search and videos for PipePipe. 18+.",
+      "publicKey": "/tFwButbGbI03s55IkJaHiMiovuS4oMyR5LgGR0+2CI=",
+      "versionName": "1.0.0",
+      "versionCode": 1,
+      "source": "https://github.com/lyashkotop/cloudextensions/tree/pipepipe"
+    }
+  ],
+  "name": "Noodle Magazine for PipePipe",
+  "formatVersion": 1
+}
