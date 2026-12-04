@@ -1,12 +1,12 @@
 {
-  "version": 364,
-  "sourceCommit": "e4e5d85779d26261cdf77d0563d7eb2d2b6f8bf3",
+  "version": 365,
+  "sourceCommit": "1d3e67cfa2129b205cb6e2b3b844f3f672dbc913",
   "packageLayout": "versioned",
   "plugins": 33,
   "rebuilt": [
     "Perdol"
   ],
-  "dexClasses": 14893,
+  "dexClasses": 14894,
   "entryRegistrationsValidated": 33,
   "kotlinProviders": 33
 }
