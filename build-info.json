@@ -1,6 +1,6 @@
 {
-  "version": 355,
-  "sourceCommit": "8a1a685d56c22536dcb91d7710e84fd1438b9d39",
+  "version": 356,
+  "sourceCommit": "23781358acaf7da3a826b7db0c8aee155c206c95",
   "packageLayout": "versioned",
   "plugins": 33,
   "rebuilt": [
@@ -38,7 +38,7 @@
     "Xnxx",
     "XRares"
   ],
-  "dexClasses": 14573,
+  "dexClasses": 14606,
   "entryRegistrationsValidated": 33,
   "kotlinProviders": 33
 }
