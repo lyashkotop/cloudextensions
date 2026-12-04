@@ -70,6 +70,7 @@ private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
 private const val HOME_REVIEW_BUDGET_MS = 3_500L
 private const val HOME_REVIEW_BATCH_SIZE = 3
 private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
+private const val PERDOL_HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
 const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
 private const val EXISTING_POSTER_REPAIR_MS = 250L
@@ -426,7 +427,7 @@ class ReliableProvider(
     private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
 
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> = withContext(Network.CacheDetail) {
-        if (providerId in setOf("RoughXXXTube", "TubeBDSM", "TubeSafari")) {
+        if (providerId in setOf("RoughXXXTube", "TubeBDSM", "TubeSafari", "Perdol")) {
             return@withContext homeRowReviewSlots.withPermit {
                 val deadline = System.nanoTime() + 6_000_000_000L
                 val accepted = mutableListOf<SearchResponse>()
@@ -458,12 +459,16 @@ class ReliableProvider(
 
     private suspend fun browseHome(page: Int, request: MainPageRequest): HomePageResponse {
         val key = HomeKey(mainUrl, request, ContentPolicy.enabled)
-        if (page == 1) {
-            recentHome[key]?.let { cached ->
-                if (System.nanoTime() - cached.storedAt < HOME_RESPONSE_CACHE_AGE_NANOS &&
-                    cached.response.items.all { row -> row.list.all { isListable(it.url) } }
-                ) return cached.response
+        val cached = if (page == 1) recentHome[key] else null
+        fun cachedRows(maxAge: Long): HomePageResponse? = cached?.takeIf {
+            System.nanoTime() - it.storedAt < maxAge && it.response.items.all { row ->
+                row.list.all { card -> isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url)) }
             }
+        }?.response
+        cachedRows(HOME_RESPONSE_CACHE_AGE_NANOS)?.let { return it }
+        fun recoverRow(): HomePageResponse {
+            val recent = if (providerId == "Perdol") cachedRows(PERDOL_HOME_RECOVERY_AGE_NANOS) else null
+            return newHomePageResponse(recent?.items.orEmpty(), false)
         }
         suspend fun fetch() = randomHome.page(page, request, alreadyRandom = homeListingPriority, lookAheadMillis = 0) { number ->
             Network.catalogue {
@@ -478,7 +483,7 @@ class ReliableProvider(
                 RequestLimits.optional(listingBudget) { fetch() }
             }
         } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
-        if (result == null) return newHomePageResponse(emptyList(), false)
+        if (result == null) return recoverRow()
 
         val rows = coroutineScope {
             result.items.map { row -> async {
@@ -493,7 +498,8 @@ class ReliableProvider(
                 row.copy(list = checked)
             } }.awaitAll().filter { it.list.isNotEmpty() }
         }
-        val response = newHomePageResponse(rows, result.hasNext && rows.isNotEmpty())
+        if (rows.isEmpty()) return recoverRow()
+        val response = newHomePageResponse(rows, result.hasNext)
         if (page == 1 && rows.isNotEmpty() && key.filtered == ContentPolicy.enabled) {
             recentHome[key] = CachedHome(System.nanoTime(), response)
         }

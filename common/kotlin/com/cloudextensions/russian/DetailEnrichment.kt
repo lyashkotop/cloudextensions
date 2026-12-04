@@ -12,7 +12,7 @@ object DetailEnrichment {
     private val pornhubId = Regex("^/embed/(ph[A-Za-z0-9]+|[0-9a-fA-F]{13})/?$")
     private val xhamsterEmbed = Regex("^/embed/(xh[A-Za-z0-9]+|[0-9]+)/?$")
     private val xhamsterPlayerHosts = setOf("xh.partners", "xh.video")
-    private val xhamsterPartner = Regex("^/[ep]/([A-Za-z0-9]{3,24})/?$")
+    private val xhamsterPartner = Regex("^/[ep]/([A-Za-z0-9_]{3,24})/?$")
     private val desktopAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     fun xvideosPage(id: String): String? {

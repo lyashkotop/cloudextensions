@@ -8,7 +8,7 @@ internal object HomeCatalogue {
     private const val SEARCH_PREFIX = "home-search:"
     private val preserved = setOf("Domashka", "BdsmPorn", "NoodleMagazine")
     private val congested = setOf(
-        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari", "RoughXXXTube", "TubeBDSM", "ProstoPorno",
+        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari", "RoughXXXTube", "TubeBDSM", "ProstoPorno", "Perdol",
     )
     private val existing = setOf("Ebalka", "Huyamba", "Perdol", "Semyana", "Strip2", "Vpoisk", "TubeSafari")
     private val openingRow = mapOf(
