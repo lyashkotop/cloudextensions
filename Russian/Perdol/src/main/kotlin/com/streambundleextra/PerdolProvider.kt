@@ -2,14 +2,18 @@ package com.streambundleextra
 
 import com.cloudextensions.russian.*
 import com.lagradost.cloudstream3.ErrorLoadingException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 
-private const val PROMO_TITLE = """(?iu)^[\s\p{Z}]*лучшие[\s\p{Z}]+модели(?:[^\p{L}\p{N}]+miss[\s\p{Z}]+russian[\s\p{Z}]+night\b.*)?[!.…\s\p{Z}]*$"""
-private val promoTitle = Regex(PROMO_TITLE)
+private val promoTitle = Regex(
+    """^[\s\p{Z}]*лучшие[\s\p{Z}]+модели(?:[^\p{L}\p{N}]+miss[\s\p{Z}]+russian[\s\p{Z}]+night\b.*)?[!.…\s\p{Z}]*$""",
+    RegexOption.IGNORE_CASE,
+)
+private const val VIDEO_CARDS = "a.card[data-ajax=video][href]:has(.card__title)"
 
 class PerdolProvider: RussianProvider(SiteSpec(
     id="Perdol", title="Perdol.net", origin="https://b.perdol.net",
-    cards = """a.card[data-ajax=video][href~=(?i)^(?:https?://(?:[a-z0-9-]+\.)*perdol\.net)?/videos/[0-9]+/]:has(.card__title):not(:has(.card__title:matches($PROMO_TITLE))):not([title~=$PROMO_TITLE])""",
+    cards = VIDEO_CARDS,
     link = "a[href]", titleSelector = ".card__title", searchMode = "path",
     searchContainer = "main .cards[data-block-id=list_videos_common_videos_list]:has(h1:contains(Результаты поиска))",
     tagSelector=".trailer__col .btn-group a[href*=/categor], .trailer__col .btn-group a[href*=/tag]", descriptionSelector="", related="#list_videos_related_videos",
@@ -45,6 +49,27 @@ class PerdolProvider: RussianProvider(SiteSpec(
     )
 )) {
     override val requiresListingReview = true
+
+    override suspend fun page(request: PageRequest): Document {
+        val document = super.page(request)
+        val invalidCards = document.select(VIDEO_CARDS).filter { card ->
+            val url = card.absUrl("href").toHttpUrlOrNull()
+            val path = url?.pathSegments.orEmpty()
+            val localVideo = url != null && (url.host == "perdol.net" || url.host.endsWith(".perdol.net")) &&
+                path.firstOrNull() == "videos" && path.getOrNull(1)?.toLongOrNull() != null
+            !localVideo || promoTitle.matches(card.attr("title")) ||
+                promoTitle.matches(card.selectFirst(".card__title")?.text().orEmpty())
+        }
+        // Network caches documents. Only mutate a copy, and only on pages with rejected cards.
+        if (invalidCards.isEmpty()) return document
+        val rejected = invalidCards.toHashSet()
+        val accepted = document.select(VIDEO_CARDS).map { it !in rejected }
+        return document.clone().apply {
+            select(VIDEO_CARDS).forEachIndexed { index, card ->
+                if (!accepted[index]) card.remove()
+            }
+        }
+    }
 
     override fun readMetadata(document: Document): VideoDetail {
         val detail = super.readMetadata(document)
