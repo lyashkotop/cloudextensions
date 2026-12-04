@@ -80,8 +80,12 @@ class PornoRussiaProvider : RussianProvider(
         }
     }
 
-    private fun isVideo(document: Document, requested: HttpUrl): Boolean =
-        document.baseUri().toHttpUrlOrNull()?.host == requested.host && document.selectFirst(".video-container #player") != null
+    private fun isVideo(document: Document, requested: HttpUrl): Boolean {
+        val actual = document.baseUri().toHttpUrlOrNull() ?: return false
+        return actual.host == requested.host && actual.encodedPath == requested.encodedPath &&
+            actual.queryParameter("mov") == requested.queryParameter("mov") &&
+            document.selectFirst(".video-container #player") != null
+    }
 
     private fun nextCatalogueUrl(url: String): HttpUrl? =
         url.toHttpUrlOrNull()?.takeIf { it.host == mainUrl.toHttpUrl().host && pagePath.matches(it.encodedPath) }
@@ -187,9 +191,16 @@ class PornoRussiaProvider : RussianProvider(
     override suspend fun loadLinks(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val document = page(PageRequest(data))
+        // Detail and recommendation requests may already have cached the player's signed URL.
+        val document = RequestLimits.optional(3_000) {
+            page(PageRequest(data, headers = mapOf("Cache-Control" to "no-cache")))
+        } ?: page(PageRequest(data))
         val base = document.baseUri().toHttpUrl()
-        val playerFiles = playerScripts(document).mapNotNull { parse(playerFile, it)?.let(base::resolve) }
+        val declared = playerScripts(document).mapNotNull { parse(playerFile, it) }
+        val playerFiles = declared.filterNot(::serverUnavailable).mapNotNull(base::resolve)
+        if (playerFiles.isEmpty() && declared.any(::serverUnavailable)) {
+            throw ErrorLoadingException("Порно Россия ТВ: сайт сообщает о сбое видеосервера")
+        }
         val downloadFiles = document.select("a[href]:has(> .icon-dl)").mapNotNull { link ->
             val file = base.resolve(link.attr("href")) ?: return@mapNotNull null
             file.takeIf { candidate ->
@@ -203,6 +214,9 @@ class PornoRussiaProvider : RussianProvider(
             name, mainUrl, document.baseUri(), document, streams, subtitleCallback, callback, useResolvedUrl = true,
         )
     }
+
+    private fun serverUnavailable(value: String): Boolean =
+        value.trimStart().startsWith("Проблемы с видео сервером", ignoreCase = true)
 
     private fun playerScripts(document: Document) = document.select(".video-container script").map { it.data() }
 
