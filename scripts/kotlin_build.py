@@ -1,5 +1,6 @@
 """Compile Kotlin against the real host SDK, then package only one provider and its shared core."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import subprocess
@@ -28,16 +29,43 @@ def compile_sources(tools, sources, destination, extra=()):
                     *map(str, sources)], check=True)
 
 
-def prepare(tools, temporary):
-    common = temporary / 'kotlin-common'
-    compile_sources(tools, sorted((ROOT / 'common/kotlin').rglob('*.kt')), common)
-    tests = temporary / 'kotlin-tests'
-    compile_sources(tools, sorted((ROOT / 'common/tests-kotlin').rglob('*.kt')), tests, [common])
+def prepare(tools, temporary, cache=None, run_tests=True):
+    common_sources = sorted((ROOT / 'common/kotlin').rglob('*.kt'))
+    test_sources = sorted((ROOT / 'common/tests-kotlin').rglob('*.kt')) if run_tests else []
+    inputs = [Path(__file__), ROOT / 'common/tools/toolchain.json',
+              ROOT / 'common/tools/probe-toolchain.json', *common_sources]
+    fingerprint = hashlib.sha256()
+    def add_input(path):
+        fingerprint.update(path.relative_to(ROOT).as_posix().encode() + b'\0')
+        fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
+    for path in inputs:
+        add_input(path)
+    folder = cache if cache is not None else temporary
+    common = folder / 'kotlin-common'
+    tests = folder / 'kotlin-tests'
+    # Keep the same core cache key for package shards and the final validation job.
+    compile_cached(tools, common_sources, common, fingerprint.hexdigest(),
+                   'com/cloudextensions/russian/ReliableProvider.class')
+    if not run_tests:
+        return common
+    for path in test_sources:
+        add_input(path)
+    compile_cached(tools, test_sources, tests, fingerprint.hexdigest(),
+                   'com/cloudextensions/russian/RussianCoreTestKt.class', [common])
     probe_runtime = json.loads((ROOT / 'common/tools/probe-toolchain.json').read_text())
     runtime = [tools / item['file'] for item in probe_runtime]
     classpath = os.pathsep.join(map(str, [tests, common, *runtime, *(tools / name for name in LIBRARIES)]))
     subprocess.run(['java', '-cp', classpath, 'com.cloudextensions.russian.RussianCoreTestKt'], check=True)
     return common
+
+
+def compile_cached(tools, sources, destination, key, entry, extra=()):
+    stamp = destination / '.fingerprint'
+    if stamp.is_file() and stamp.read_text() == key and (destination / entry).is_file():
+        print(f'Reusing compiled {destination.name}', flush=True)
+        return
+    compile_sources(tools, sources, destination, extra)
+    stamp.write_text(key)
 
 
 def reachable_classes(paths, entry):

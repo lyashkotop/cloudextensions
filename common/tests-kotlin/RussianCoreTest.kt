@@ -507,6 +507,8 @@ fun main(args:Array<String>) {
     }
     println("PASS $checks Kotlin core checks; no Android or live-playback claims")
     if(args.size==2&&args[0]=="--live-dir"){live(File(args[1]));searchLive(File(args[1]))}
+    // The standalone test process can exit once all checks finish, even while HTTP workers are idle.
+    kotlin.system.exitProcess(0)
 }
 private fun live(directory:File) {
     val access=JSONArray(File(directory,"access.json").readText());val details=JSONArray(File(directory,"details-access.json").readText())

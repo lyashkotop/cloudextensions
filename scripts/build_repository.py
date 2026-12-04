@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 ROOT = Path(__file__).resolve().parents[1]
 CATEGORIES = {'Russian': 'ru', 'Japanese': 'ja', 'English': 'en'}
 LANGUAGE_LABELS = {'ru': '1 · RU', 'ja': '2 · JA', 'en': '3 · EN'}
+COMPILE_GROUPS = 4
 
 
 def extension_name(module):
@@ -198,12 +199,24 @@ def previous_packages(ref, modules, version):
     return reused
 
 
+def compile_providers(tools, temporary, common, selected, workers):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = {pool.submit(kotlin_build.package_dex, tools, temporary, common, m): m['id'] for m in selected}
+        return {jobs[future]: future.result() for future in as_completed(jobs)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tools', type=Path, default=ROOT / '.tools')
     parser.add_argument('--output', type=Path, default=ROOT / '.release')
     parser.add_argument('--version', type=int, default=None)
     parser.add_argument('--reuse-from', help='Local Git ref for the previous published builds')
+    parser.add_argument('--kotlin-cache', type=Path, help='Directory for compiled common Kotlin and tests')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--plan-groups', action='store_true', help='Print the required CI compile groups as JSON')
+    mode.add_argument('--group', type=int, choices=range(COMPILE_GROUPS), help='Compile only this CI group')
+    mode.add_argument('--prebuilt-dex', type=Path, help='Directory containing DEX files from all CI groups')
+    parser.add_argument('--workers', type=int, choices=range(1, 9), default=3)
     args = parser.parse_args()
     config = json.loads((ROOT / 'repository.json').read_text())
     version = args.version if args.version is not None else config['versionBase']
@@ -212,19 +225,32 @@ def main():
     repository = config['repository']
     if os.environ.get('GITHUB_REPOSITORY', repository) != repository:
         raise ValueError('Configure repository.json and repo.json for this repository before publishing')
-    tools = args.tools.resolve()
-    for tool in json.loads((ROOT / 'common/tools/toolchain.json').read_text()):
-        path=tools / tool['file']
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=tool['sha256']:
-            raise ValueError('Missing or mismatched tool: ' + str(path))
     selected = modules()
     if any(m.get("runtime")!="kotlin" for m in selected):
         raise ValueError("All providers must use native Kotlin")
+    reused = previous_packages(args.reuse_from, selected, version) if args.reuse_from else {}
+    native_modules = [m for m in selected if m['id'] not in reused]
+    if args.plan_groups:
+        print(json.dumps(list(range(COMPILE_GROUPS)) if len(native_modules) >= 2 * COMPILE_GROUPS else []))
+        return
+    tools = args.tools.resolve()
+    for tool in json.loads((ROOT / 'common/tools/toolchain.json').read_text()):
+        path = tools / tool['file']
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != tool['sha256']:
+            raise ValueError('Missing or mismatched tool: ' + str(path))
     output = args.output.resolve()
     if output == ROOT or ROOT in output.parents and output.name in CATEGORIES:
         raise ValueError('Output cannot overwrite source directories')
     output.mkdir(parents=True, exist_ok=True)
-    reused = previous_packages(args.reuse_from, selected, version) if args.reuse_from else {}
+    if args.group is not None:
+        group = native_modules[args.group::COMPILE_GROUPS]
+        print(f'Compiling group {args.group}: {", ".join(m["id"] for m in group)}', flush=True)
+        with tempfile.TemporaryDirectory(prefix='.repository-build-', dir=ROOT) as name:
+            temporary = Path(name)
+            common = kotlin_build.prepare(tools, temporary, args.kotlin_cache, run_tests=False)
+            for provider, dex in compile_providers(tools, temporary, common, group, args.workers).items():
+                (output / (provider + '.dex')).write_bytes(dex)
+        return
     expected = {m['category'] + '/' + m['id'] + '.cs3' for m in selected}
     for old in output.glob('*/*.cs3'):
         if old.relative_to(output).as_posix() not in expected:
@@ -235,17 +261,18 @@ def main():
     for old in (output / 'packages').glob('*/*/*.cs3'):
         if old.relative_to(output) not in expected_versioned:
             old.unlink()
-    print(f'Compiling {len(selected) - len(reused)} of {len(selected)} providers, reusing {len(reused)} verified packages', flush=True)
+    print(f'Preparing {len(native_modules)} of {len(selected)} providers, reusing {len(reused)} verified packages', flush=True)
     with tempfile.TemporaryDirectory(prefix='.repository-build-', dir=ROOT) as name:
         temporary = Path(name)
-        native_common = kotlin_build.prepare(tools, temporary)
+        native_common = kotlin_build.prepare(tools, temporary, args.kotlin_cache)
         native_results = {key: value[1] for key, value in reused.items()}
-        native_modules = [m for m in selected if m['id'] not in reused]
-        if native_modules:
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                jobs = {pool.submit(kotlin_build.package_dex, tools, temporary, native_common, m): m['id'] for m in native_modules}
-                for future in as_completed(jobs):
-                    native_results[jobs[future]] = future.result()
+        if args.prebuilt_dex is not None:
+            dex_files = {path.stem: path for path in args.prebuilt_dex.glob('*.dex')}
+            if dex_files.keys() != {m['id'] for m in native_modules}:
+                raise ValueError('The compile groups did not return exactly the requested providers')
+            native_results.update({provider: path.read_bytes() for provider, path in dex_files.items()})
+        else:
+            native_results.update(compile_providers(tools, temporary, native_common, native_modules, args.workers))
         index = []
         for module in selected:
             module_data = native_results[module['id']]

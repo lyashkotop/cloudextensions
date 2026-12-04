@@ -1,5 +1,6 @@
 """Download pinned Java tools with checksum verification, mirrors and bounded retries."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -44,19 +45,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, default=root / '.tools')
     parser.add_argument('--manifest', type=Path, default=root / 'tools/toolchain.json')
+    parser.add_argument('--jobs', type=int, choices=range(1, 9), default=1)
     args = parser.parse_args()
     directory = args.directory
     directory.mkdir(parents=True, exist_ok=True)
-    for tool in json.loads(args.manifest.read_text()):
+    def fetch(tool):
         target = directory / tool['file']
         if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == tool['sha256']:
-            continue
+            return
         print('Downloading ' + target.name, flush=True)
         data = download(tool)
         staged = target.with_suffix('.download')
         staged.write_bytes(data)
         staged.replace(target)
         print('Verified ' + target.name, flush=True)
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as workers:
+        list(workers.map(fetch, json.loads(args.manifest.read_text())))
 
 
 if __name__ == '__main__':
