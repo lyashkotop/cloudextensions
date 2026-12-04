@@ -4,7 +4,7 @@ import com.cloudextensions.russian.*
 import com.lagradost.cloudstream3.ErrorLoadingException
 import org.jsoup.nodes.Document
 
-private const val PROMO_TITLE = """(?iU)^\s*лучшие\s+модели(?:[^\p{L}\p{N}]+miss\s+russian\s+night\b.*)?[!.…\s]*$"""
+private const val PROMO_TITLE = """(?iu)^[\s\p{Z}]*лучшие[\s\p{Z}]+модели(?:[^\p{L}\p{N}]+miss[\s\p{Z}]+russian[\s\p{Z}]+night\b.*)?[!.…\s\p{Z}]*$"""
 private val promoTitle = Regex(PROMO_TITLE)
 
 class PerdolProvider: RussianProvider(SiteSpec(
