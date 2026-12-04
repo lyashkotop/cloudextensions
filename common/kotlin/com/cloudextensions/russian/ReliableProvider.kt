@@ -481,6 +481,7 @@ class ReliableProvider(
             homeListingSlots.withPermit {
                 val listingBudget = if (providerId == "TubeBDSM") 9_000L else HOME_QUEUED_LISTING_BUDGET_MS
                 RequestLimits.optional(listingBudget) { fetch() }
+                    ?: if (providerId == "Perdol" && page == 1) RequestLimits.optional(3_000) { fetch() } else null
             }
         } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
         if (result == null) return recoverRow()

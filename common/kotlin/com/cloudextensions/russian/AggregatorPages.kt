@@ -57,9 +57,22 @@ object AggregatorPages {
     fun detail(page:Document,spec:SiteSpec):VideoDetail {
         val address = URI(page.baseUri())
         val mobileDrTuber = address.host == "m.drtuber.com"
-        val titleSelector = if (mobileDrTuber) ".video_play > .container > .thumbs_result:not(#footer-lc) .heading h2"
-            else spec.detailTitleSelector
-        val base=Metadata.detail(page,spec.copy(descriptionSelector=".VideoDescription, .video-desc, .vp-description", detailTitleSelector=titleSelector))
+        val analdin = address.host?.removePrefix("www.") == "analdin.xxx" &&
+            address.path.orEmpty().matches(Regex("""^/videos/\d+(?:/.*)?$"""))
+        val titleSelector = when {
+            mobileDrTuber -> ".video_play > .container > .thumbs_result:not(#footer-lc) .heading h2"
+            analdin -> "head > title"
+            else -> spec.detailTitleSelector
+        }
+        val listing = if (analdin) spec.copy(
+            tagSelector = ".block-details .item a[href*=/categories/], .block-details .item a[href*=/tags/]",
+        ) else spec
+        val base = Metadata.detail(page, listing.copy(
+            descriptionSelector = ".VideoDescription, .video-desc, .vp-description", detailTitleSelector = titleSelector,
+        )).let { detail ->
+            if (analdin) detail.copy(title = detail.title.replace(Regex("""(?i)\s*/\s*Analdin\.com\s*$"""), ""))
+            else detail
+        }
         val item=video(page)
         val state = if (EmbeddedPlayers.isXHamsterHost(address.host.orEmpty().removePrefix("www."))) EmbeddedPlayers.initials(page) else null
         val tags = (item?.let(::tags).orEmpty() + pageTags(page, state) + base.tags.flatMap(::labels)).distinctBy { it.lowercase() }

@@ -27,6 +27,18 @@ internal object PlayerConfig {
     private val fluidQuality = Regex("""_(\d{3,4}p)\.mp4/?$""")
     private val mediaDefinitions = Regex("""["']?mediaDefinitions["']?\s*:\s*""")
 
+    private val cdnHls = Regex("""\bvar\s+playerConfig\s*=\s*\{\s*sources\s*:\s*""")
+    private val xfeedId = Regex("""\bwindow\.VIDEO_ID\s*=\s*(\d+)\b""")
+    private val xfeedStream = Regex("""\bwindow\.EMBED_URL\s*=\s*("(?:[^"\\]|\\.)+")""")
+
+    private const val AROUND_ENQUEUE = "window.__reactRouterContext.streamController.enqueue("
+
+    private val milfFoxFiles = Regex(
+        """\bvideoFile\s*:\s*("(?:[^"\\]|\\.)+"(?:\s*\+\s*"(?:[^"\\]|\\.)+")*)""",
+    )
+    private val quotedString = Regex(""""(?:[^"\\]|\\.)+"""")
+    private val milfFoxFile = Regex("""\[(\d{3,4}p)]([^,]+)""")
+
     private data class Config(val url: HttpUrl, val labels: Map<String, String> = emptyMap())
 
     private fun desktopDrTuber(page: Document, address: HttpUrl): Config? {
@@ -119,14 +131,102 @@ internal object PlayerConfig {
         return emptyList()
     }
 
+    private fun cdnPlayerSources(page: Document, publisher: String): List<Playback.Source> {
+        for (script in page.select("script:not([src])")) {
+            val text = script.data()
+            val start = cdnHls.find(text)?.range?.last?.plus(1) ?: continue
+            val config = try { JSONTokener(text.substring(start)).nextValue() as? JSONObject }
+                catch (_: org.json.JSONException) { null } ?: continue
+            val url = config.optString("hlsAuto").toHttpUrlOrNull() ?: continue
+            if (url.isHttps && url.host == "cdn.$publisher" && url.encodedPath.endsWith("_TPL_.mp4")) {
+                return listOf(Playback.Source(url.toString()))
+            }
+        }
+        return emptyList()
+    }
+
+    private fun xfeedSources(page: Document): List<Playback.Source> {
+        for (script in page.select("script:not([src])")) {
+            val text = script.data()
+            val id = xfeedId.find(text)?.groupValues?.get(1) ?: continue
+            val literal = xfeedStream.find(text)?.groupValues?.get(1) ?: continue
+            val raw = try { JSONTokener(literal).nextValue() as? String }
+                catch (_: org.json.JSONException) { null }
+            val url = raw?.toHttpUrlOrNull() ?: continue
+            if (url.isHttps && url.host.startsWith("vxf") && url.host.endsWith(".cachefly.net") &&
+                url.encodedPath.startsWith("/hls/") && url.encodedPath.endsWith("/$id/main.m3u8")) {
+                return listOf(Playback.Source(url.toString()))
+            }
+        }
+        return emptyList()
+    }
+
+    private fun aroundSources(page: Document): List<Playback.Source> {
+        val values = page.select("script:not([src])").asSequence().mapNotNull { script ->
+            val text = script.data()
+            val start = text.indexOf(AROUND_ENQUEUE)
+            if (start < 0) return@mapNotNull null
+            try {
+                val message = JSONTokener(text.substring(start + AROUND_ENQUEUE.length)).nextValue() as? String
+                    ?: return@mapNotNull null
+                if (message.startsWith("[")) JSONArray(message) else null
+            } catch (_: org.json.JSONException) { null }
+        }.firstOrNull() ?: return emptyList()
+
+        fun field(parent: JSONObject, name: String): Any? {
+            val key = parent.keys().asSequence().firstOrNull {
+                val index = it.removePrefix("_").toIntOrNull() ?: return@firstOrNull false
+                it.startsWith("_") && values.optString(index) == name
+            } ?: return null
+            return values.opt(parent.optInt(key, -1))
+        }
+
+        val root = values.optJSONObject(0) ?: return emptyList()
+        val loaders = field(root, "loaderData") as? JSONObject ?: return emptyList()
+        val route = field(loaders, "geoip-single-video") as? JSONObject ?: return emptyList()
+        val detail = field(route, "videoData") as? JSONObject ?: return emptyList()
+        val video = field(detail, "video") as? JSONObject ?: return emptyList()
+        val files = field(video, "files") as? JSONArray ?: return emptyList()
+        return (0 until files.length()).mapNotNull { index ->
+            val file = values.optJSONObject(files.optInt(index, -1)) ?: return@mapNotNull null
+            val url = (field(file, "url") as? String)?.toHttpUrlOrNull() ?: return@mapNotNull null
+            if (url.isHttps && url.host == "kvs.around.xxx" && url.encodedPath.startsWith("/get_file/")) {
+                Playback.Source(url.toString())
+            } else null
+        }.distinctBy { it.url }
+    }
+
+    private fun milfFoxSources(page: Document, address: HttpUrl): List<Playback.Source> {
+        val fields = page.select("script:not([src])").asSequence()
+            .map { it.data() }
+            .filter { it.contains("var MFConfig=") }
+            .mapNotNull { milfFoxFiles.find(it)?.groupValues?.get(1) }
+            .firstOrNull() ?: return emptyList()
+        val files = try {
+            quotedString.findAll(fields).joinToString("") { JSONTokener(it.value).nextValue() as? String ?: "" }
+        } catch (_: org.json.JSONException) { return emptyList() }
+        return milfFoxFile.findAll(files).mapNotNull { match ->
+            val label = match.groupValues[1]
+            val url = address.resolve(match.groupValues[2]) ?: return@mapNotNull null
+            if (url.isHttps && url.host == address.host && url.encodedPath == "/player/get_video.php" &&
+                url.queryParameter("q") == label) {
+                Playback.Source(url.toString(), label)
+            } else null
+        }.distinctBy { it.url }.toList()
+    }
+
     suspend fun sources(page: Document): List<Playback.Source> {
         val address = page.baseUri().toHttpUrlOrNull() ?: return emptyList()
         return when (address.host.removePrefix("www.")) {
             "drtuber.com" -> request(desktopDrTuber(page, address), page.baseUri())
             "m.drtuber.com", "viptube.com", "m.viptube.com" -> mobileSources(page, address)
             "eporner.com" -> EPornerPlayer.sources(page)
-            "youporn.com" -> youPornSources(page, address)
-            "rainblow.xxx", "thepornstar.com" -> fluidSources(page)
+            "youporn.com", "itsrealamateurs.com", "stiefmutter.com" -> youPornSources(page, address)
+            "rainblow.xxx", "thepornstar.com", "faptor.com", "trashreality.com", "fapnow.xxx", "lesbianbliss.com" -> fluidSources(page)
+            "fetishpapa.com", "pornoxo.com" -> cdnPlayerSources(page, address.host.removePrefix("www."))
+            "xfeed.com" -> xfeedSources(page)
+            "around.xxx" -> aroundSources(page)
+            "milffox.com" -> milfFoxSources(page, address)
             else -> emptyList()
         }
     }

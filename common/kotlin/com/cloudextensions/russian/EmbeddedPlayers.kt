@@ -37,6 +37,7 @@ object EmbeddedPlayers {
     private val videoApiHosts = setOf(
         "abxxx.com", "bdsmx-porn.com", "bdsmx.tube",
         "abbdsm.com", "ablesbian.com", "fapornot.com", "inporn.com", "lesbigo.com", "pornl.com", "xmilf.com",
+        "01tube.com", "aniporn.com", "boobse.com", "manysex.com", "porntop.com", "ztxxx.com",
     )
     private val videoApiPath = Regex("^/videos?/(\\d+)(?:/|$)")
 

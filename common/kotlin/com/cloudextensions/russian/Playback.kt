@@ -16,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.jsoup.nodes.Document
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Extract only source-provided URLs and quality labels. Host libraries are not copied into the plugin. */
 object Playback {
@@ -33,7 +34,17 @@ object Playback {
     private val advertisement=Regex("(?i)(?:^|[/_.-])(?:ads?|vast|preroll|postroll|advert)(?:[/_.?-]|$)")
     private val resolutionTitle = Regex("""(?i)\d{3,4}p|[48]k""")
     private val variables=Regex("""\b(video_(?:alt_)?url\d*(?:_text)?|contentUrl)\s*[=:]\s*(['"])(.*?)\2""")
-    private fun playable(url: String)=url.startsWith("http")&&media.containsMatchIn(url)&&!advertisement.containsMatchIn(url)
+    private fun playable(url: String): Boolean {
+        if (!url.startsWith("http") || advertisement.containsMatchIn(url)) return false
+        if (media.containsMatchIn(url)) return true
+        val address = url.toHttpUrlOrNull() ?: return false
+        if (!address.isHttps) return false
+        return when (address.host) {
+            "s.cdn3x.com" -> address.encodedPath == "/get-playlist"
+            "www.milffox.com" -> address.encodedPath == "/player/get_video.php"
+            else -> false
+        }
+    }
     private fun unescape(raw: String): String = try { org.json.JSONTokener("\""+raw.replace("\\'","'")+"\"").nextValue() as? String ?: raw }catch(_:Exception){raw.replace("\\/","/").replace("&amp;","&")}
     fun sources(page: Document): List<Source> {
         val result=mutableListOf<Source>()
