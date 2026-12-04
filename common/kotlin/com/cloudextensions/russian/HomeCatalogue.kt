@@ -8,14 +8,14 @@ internal object HomeCatalogue {
     private const val SEARCH_PREFIX = "home-search:"
     private val preserved = setOf("Domashka", "BdsmPorn", "NoodleMagazine")
     private val congested = setOf(
-        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari",
+        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari", "RoughXXXTube",
     )
     private val existing = setOf("Ebalka", "Huyamba", "Perdol", "Semyana", "Strip2", "Vpoisk", "TubeSafari")
     private val openingRow = mapOf(
         "BoundHub" to "Amateur Bondage", "DarknessPorn" to "Amateur BDSM", "EPorner" to "Amateur",
         "HcBDSMX" to "Homemade", "HeavyR" to "Lesbian", "HurtSex" to "Vintage",
         "Huyamba" to "Ретро порно фильмы", "PornoMoloko" to "Домашнее", "PornoRussia" to "Фетиш",
-        "PornVideos" to "Anal", "ProstoPorno" to "Домашнее", "RoughXXXTube" to "Латекс",
+        "Perdol" to "Домашнее 623", "PornVideos" to "Anal", "ProstoPorno" to "Домашнее", "RoughXXXTube" to "БДСМ",
         "SickJunk" to "BDSM", "Strip2" to "Месяц", "ThisVid" to "Amateur", "TubeSafari" to "Latex",
         "Vpoisk" to "Лесбиянки", "XHamster" to "Новинки", "Xnxx" to "Amateur",
     )
@@ -35,12 +35,12 @@ internal object HomeCatalogue {
             "ProstoPorno" to searches(
                 "Домашнее", "БДСМ", "Пары", "Массаж", "Модели", "Ретро", "Лесбиянки", "Фетиш", "Душ", "Ролевые игры",
             ),
-            "RoughXXXTube" to searches(
-                "БДСМ", "Лесбиянки", "Массаж", "Фетиш", "Латекс", "Душ", "Ретро",
-            ) + listOf(
-                Section("Домашнее", SEARCH_PREFIX + "amateur"),
-                Section("Порка", SEARCH_PREFIX + "spanking"),
-                Section("Связывание", SEARCH_PREFIX + "bondage"),
+            "RoughXXXTube" to routes("/ru/category/", "/latest/1/",
+                "117637202/Homemade" to "Домашнее", "112263250/BDSM" to "БДСМ",
+                "118554706/Lesbian" to "Лесбиянки", "118947922/Massage" to "Массаж",
+                "115671122/Fetish" to "Фетиш", "118423634/Latex" to "Латекс",
+                "121438290/Shower" to "Душ", "123863122/Vintage" to "Ретро",
+                "121765970/Spanking" to "Порка", "122355794/Stockings" to "Чулки",
             ),
             "XHamster" to routes("/categories/", "",
                 "homemade" to "Домашнее", "amateur" to "Любительское", "bdsm" to "БДСМ", "massage" to "Массаж",

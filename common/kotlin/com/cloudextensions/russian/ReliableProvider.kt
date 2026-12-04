@@ -425,6 +425,10 @@ class ReliableProvider(
     private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
 
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> = withContext(Network.CacheDetail) {
+        if (providerId == "RoughXXXTube") {
+            val deadline = System.nanoTime() + HOME_REVIEW_BUDGET_MS * 1_000_000L
+            return@withContext reviewedCards(cards.take(10), deadline, returnAfter = 5, home = true)
+        }
         if (homeListingPriority) {
             val deadline = System.nanoTime() + 6_000_000_000L
             for (batch in cards.take(12).chunked(2)) {
