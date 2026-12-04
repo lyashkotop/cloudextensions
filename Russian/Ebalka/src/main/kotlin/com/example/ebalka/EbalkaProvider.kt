@@ -88,28 +88,50 @@ class EbalkaProvider: RussianProvider(SiteSpec(
 
     override suspend fun page(request: PageRequest): Document {
         val url = request.url.toHttpUrlOrNull() ?: return super.page(request)
+        if (url.encodedPath.trimEnd('/') == "/search" &&
+            url.queryParameter("q") != null && (russianHost.matches(url.host) || url.host == englishHost)) {
+            return searchPage(request, url)
+        }
         val target = russianVideoUrl(url) ?: url
         if (russianHost.matches(target.host) && videoId(target) != null) return videoPage(request, target)
         if (russianHost.matches(target.host)) {
             if (spec.sections.any { target.encodedPath.startsWith(it.path) }) return cataloguePage(request, target)
             return russianPage(request, target)
         }
-        if (url.host != englishHost || !url.encodedPath.startsWith("/search/")) return super.page(request)
-
-        val english = RequestLimits.optional(5500) { mirrorSearch(request) }
-        if (english != null) return english
-        val host = mainUrl.toHttpUrlOrNull()?.host?.takeIf(russianHost::matches) ?: DEFAULT_RUSSIAN_HOST
-        return russianPage(request, url.newBuilder().host(host).build())
+        return super.page(request)
     }
 
-    private suspend fun mirrorSearch(request: PageRequest): Document? {
-        val localized = request.copy(headers = request.headers + ("Accept-Language" to "en-US,en;q=0.9"))
-        val document = Network.cataloguePage(localized, "https://$englishHost/")
-        return document.takeIf {
-            isSearchResult(it, request) && (
-                it.selectFirst(spec.searchContainer) != null || Metadata.emptySearch(it, request)
-            )
+    private fun hasSearchCards(document: Document): Boolean =
+        document.selectFirst(spec.searchContainer)?.selectFirst(spec.cards) != null
+
+    private fun isSearchReply(document: Document, request: PageRequest): Boolean =
+        isSearchResult(document, request) && document.attr("data-response-code") !in setOf("404", "410") &&
+            (hasSearchCards(document) || Metadata.emptySearch(document, request))
+
+    private suspend fun searchPage(request: PageRequest, url: HttpUrl): Document = coroutineScope {
+        val host = catalogueHost ?: mainUrl.toHttpUrlOrNull()?.host?.takeIf(russianHost::matches) ?: DEFAULT_RUSSIAN_HOST
+        val russian = async {
+            RequestLimits.optional(3_400) { russianPage(request, url.newBuilder().host(host).build()) }
         }
+        val english = async {
+            RequestLimits.optional(3_400) {
+                val alternate = request.copy(
+                    url = url.newBuilder().host(englishHost).build().toString(),
+                    headers = request.headers + ("Accept-Language" to "en-US,en;q=0.9"),
+                )
+                Network.cataloguePage(alternate, "https://$englishHost/").takeIf { isSearchReply(it, alternate) }
+            }
+        }
+        val preferred = if (url.host == englishHost) english else russian
+        val fallback = if (url.host == englishHost) russian else english
+        val first = preferred.await()
+        if (first != null && hasSearchCards(first)) {
+            fallback.cancel()
+            return@coroutineScope first
+        }
+        val second = fallback.await()
+        second?.takeIf(::hasSearchCards) ?: first ?: second
+            ?: throw ErrorLoadingException("Ebalka: зеркала не вернули страницу поиска.")
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
@@ -194,6 +216,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         }
         try {
             var missing: Document? = null
+            var emptySearch: Document? = null
+            val search = path == "/search" && url.queryParameter("q") != null
             repeat(hosts.size) {
                 val document = replies.receive() ?: return@repeat
                 val actual = document.baseUri().toHttpUrlOrNull() ?: return@repeat
@@ -210,11 +234,18 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                     val language = document.selectFirst("html")?.attr("lang").orEmpty().substringBefore('-')
                     if (!language.equals("ru", ignoreCase = true)) return@repeat
                     if (requireCards && document.selectFirst(spec.cards) == null) return@repeat
+                    if (search) {
+                        if (!isSearchReply(document, request)) return@repeat
+                        if (!hasSearchCards(document)) {
+                            emptySearch = document
+                            return@repeat
+                        }
+                    }
                     catalogueHost = actual.host
                 }
                 return@coroutineScope document
             }
-            missing ?: throw ErrorLoadingException("Ebalka: русские зеркала сейчас не ответили на запрос.")
+            emptySearch ?: missing?.takeUnless { search } ?: throw ErrorLoadingException("Ebalka: русские зеркала сейчас не ответили на запрос.")
         } finally {
             requests.forEach { it.cancel() }
         }
