@@ -8,16 +8,16 @@ internal object HomeCatalogue {
     private const val SEARCH_PREFIX = "home-search:"
     private val preserved = setOf("Domashka", "BdsmPorn", "NoodleMagazine")
     private val congested = setOf(
-        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari", "RoughXXXTube",
+        "Ebalka", "XHamster", "SickR", "PornVideos", "Beeg", "BDSMStreak", "HcBDSMX", "EPorner", "TubeSafari", "RoughXXXTube", "TubeBDSM", "ProstoPorno",
     )
     private val existing = setOf("Ebalka", "Huyamba", "Perdol", "Semyana", "Strip2", "Vpoisk", "TubeSafari")
     private val openingRow = mapOf(
         "BoundHub" to "Amateur Bondage", "DarknessPorn" to "Amateur BDSM", "EPorner" to "Amateur",
         "HcBDSMX" to "Homemade", "HeavyR" to "Lesbian", "HurtSex" to "Vintage",
         "Huyamba" to "Ретро порно фильмы", "PornoMoloko" to "Домашнее", "PornoRussia" to "Фетиш",
-        "Perdol" to "Домашнее 623", "PornVideos" to "Anal", "ProstoPorno" to "Домашнее", "RoughXXXTube" to "БДСМ",
+        "Perdol" to "Домашнее 623", "PornVideos" to "Anal", "RoughXXXTube" to "БДСМ",
         "SickJunk" to "BDSM", "Strip2" to "Месяц", "ThisVid" to "Amateur", "TubeSafari" to "Latex",
-        "Vpoisk" to "Лесбиянки", "XHamster" to "Новинки", "Xnxx" to "Amateur",
+        "TubeBDSM" to "Amateur", "Vpoisk" to "Лесбиянки", "XHamster" to "Новинки", "Xnxx" to "Amateur",
     )
     private val preferred = mapOf(
         "Ebalka" to listOf("Жена и муж", "В бане и сауне", "Подборка нарезок видео", "В свадебном платье",

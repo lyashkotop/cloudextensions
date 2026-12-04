@@ -88,6 +88,7 @@ class ReliableProvider(
     private val quickHomepage = HomeCatalogue.supports(providerId)
     private val homeListingPriority = HomeCatalogue.needsListingPriority(providerId)
     private val homeListingSlots = Semaphore(5)
+    private val homeRowReviewSlots = Semaphore(if (providerId == "TubeBDSM") 4 else 3)
     override val mainPage get() = if (quickHomepage && providerId != null) {
         HomeCatalogue.sections(providerId, mainUrl, source.mainPage)
     } else source.mainPage
@@ -425,9 +426,16 @@ class ReliableProvider(
     private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
 
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> = withContext(Network.CacheDetail) {
-        if (providerId == "RoughXXXTube") {
-            val deadline = System.nanoTime() + HOME_REVIEW_BUDGET_MS * 1_000_000L
-            return@withContext reviewedCards(cards.take(10), deadline, returnAfter = 5, home = true)
+        if (providerId in setOf("RoughXXXTube", "TubeBDSM", "TubeSafari")) {
+            return@withContext homeRowReviewSlots.withPermit {
+                val deadline = System.nanoTime() + 6_000_000_000L
+                val accepted = mutableListOf<SearchResponse>()
+                for (batch in cards.take(18).chunked(4)) {
+                    if (accepted.size >= 4 || remainingMillis(deadline) <= 0) break
+                    accepted += Network.catalogue { reviewedCards(batch, deadline, home = true) }
+                }
+                accepted
+            }
         }
         if (homeListingPriority) {
             val deadline = System.nanoTime() + 6_000_000_000L
@@ -466,7 +474,8 @@ class ReliableProvider(
         }
         val result = if (homeListingPriority) {
             homeListingSlots.withPermit {
-                RequestLimits.optional(HOME_QUEUED_LISTING_BUDGET_MS) { fetch() }
+                val listingBudget = if (providerId == "TubeBDSM") 9_000L else HOME_QUEUED_LISTING_BUDGET_MS
+                RequestLimits.optional(listingBudget) { fetch() }
             }
         } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
         if (result == null) return newHomePageResponse(emptyList(), false)
