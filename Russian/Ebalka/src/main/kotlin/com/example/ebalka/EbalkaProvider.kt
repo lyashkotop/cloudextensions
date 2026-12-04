@@ -29,7 +29,9 @@ import org.json.JSONObject
 import org.jsoup.nodes.Document
 
 private const val DEFAULT_RUSSIAN_HOST = "29ebalka.ru.actor"
-private const val HOME_SNAPSHOT_MAX_AGE_MS = 86_400_000L
+private const val HOME_SNAPSHOT_MAX_AGE_MS = 7 * 86_400_000L
+private const val LATEST_PATH = "/latest-videos/"
+private const val LATEST_BLOCK = "#list_videos_latest_videos_items, #list_videos_latest_videos"
 
 class EbalkaProvider: RussianProvider(SiteSpec(
     id="Ebalka", title="Ebalka", origin="https://$DEFAULT_RUSSIAN_HOST",
@@ -38,7 +40,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     tagSelector=".video__tags-container a", descriptionSelector=".video__description", related="#list_videos_related_videos",
     detailTitleSelector="h1.video__title", titleLanguage="ru",
     sections=listOf(
-        Section("Новинки","/latest-videos/"),
+        Section("Новинки", LATEST_PATH),
         Section("Блюет","/tags/blyuet/"),
         Section("Инцест","/tags/incest/"),
         Section("Лишение девственности","/tags/lishenie-devstvennosti/"),
@@ -153,7 +155,35 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             fallback.cancel()
             return@coroutineScope first
         }
-        fallback.await() ?: first ?: throw ErrorLoadingException("Ebalka: раздел временно недоступен на обоих адресах.")
+        fallback.await() ?: first ?: if (target.encodedPath == LATEST_PATH && target.query == null) {
+            latestFromFrontPage(request, target)
+                ?: throw ErrorLoadingException("Ebalka: раздел «Новинки» временно недоступен.")
+        } else {
+            throw ErrorLoadingException("Ebalka: раздел временно недоступен на обоих адресах.")
+        }
+    }
+
+    private suspend fun latestFromFrontPage(request: PageRequest, target: HttpUrl): Document? = coroutineScope {
+        val root = target.newBuilder().encodedPath("/").build()
+        val russian = async {
+            RequestLimits.optional(1_150) {
+                russianPage(request.copy(url = root.toString()), root, requireLatest = true)
+            }?.let(::latestBlock)
+        }
+        val english = async {
+            val address = root.newBuilder().host(englishHost).build()
+            RequestLimits.optional(1_150) {
+                Network.cataloguePage(request.copy(url = address.toString()), address.toString())
+                    .takeIf { it.baseUri().toHttpUrlOrNull()?.let { url -> url.host == englishHost && url.encodedPath == "/" } == true }
+            }?.let(::latestBlock)
+        }
+        russian.await()?.also { english.cancel() } ?: english.await()
+    }
+
+    private fun latestBlock(document: Document): Document? {
+        val block = document.selectFirst(LATEST_BLOCK)
+            ?.takeIf { it.selectFirst(spec.cards) != null } ?: return null
+        return Document.createShell(document.baseUri()).also { it.body().appendChild(block.clone()) }
     }
 
     private suspend fun videoPage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
@@ -203,7 +233,9 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             actual.encodedPath.trimEnd('/') == "/search" && actual.queryParameter("q") == term
     }
 
-    private suspend fun russianPage(request: PageRequest, url: HttpUrl, requireCards: Boolean = false): Document = coroutineScope {
+    private suspend fun russianPage(
+        request: PageRequest, url: HttpUrl, requireCards: Boolean = false, requireLatest: Boolean = false,
+    ): Document = coroutineScope {
         val path = url.encodedPath.trimEnd('/')
         val video = videoId(url)
         val hosts = (listOfNotNull(catalogueHost, url.host) + mirrors).distinct()
@@ -234,6 +266,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                     val language = document.selectFirst("html")?.attr("lang").orEmpty().substringBefore('-')
                     if (!language.equals("ru", ignoreCase = true)) return@repeat
                     if (requireCards && document.selectFirst(spec.cards) == null) return@repeat
+                    if (requireLatest && document.selectFirst(LATEST_BLOCK)?.selectFirst(spec.cards) == null) return@repeat
                     if (search) {
                         if (!isSearchReply(document, request)) return@repeat
                         if (!hasSearchCards(document)) {
@@ -270,7 +303,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         // Leave time inside the homepage listing deadline to restore a saved row.
-        val result = RequestLimits.optional(4500) { super.getMainPage(page, request) }
+        val result = RequestLimits.optional(5_200) { super.getMainPage(page, request) }
         val rows = result?.items.orEmpty().filter { it.list.isNotEmpty() }
             .map { row -> row.copy(list = localizeListing(row.list)) }
         if (page == 1 && spec.sections.any { it.path == request.data }) {
