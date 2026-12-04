@@ -1,0 +1,11 @@
+{
+  "id": "SexStudentki",
+  "name": "Секс-Студентки",
+  "entryClass": "com.cloudextensions.entries.SexStudentkiPlugin",
+  "providerClass": "com.cloudextensions.sites.SexStudentkiProvider",
+  "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/SexStudentki.png",
+  "category": "Russian",
+  "language": "ru",
+  "runtime": "kotlin",
+  "description": "Секс-Студентки — родные категории, поиск по индексу сайта и воспроизведение."
+}

@@ -21,6 +21,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -189,10 +190,10 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     private suspend fun videoPage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
         val id = checkNotNull(videoId(target))
         val english = target.newBuilder().host(englishHost).setPathSegment(0, "video").query(null).build()
-        val russian = async { RequestLimits.optional(1450) { russianPage(request, target) } }
+        val russian = async { RequestLimits.optional(7_800) { russianPage(request, target) } }
         val fallback = async {
-            delay(175)
-            RequestLimits.optional(3300) {
+            delay(450)
+            RequestLimits.optional(2_900) {
                 val document = Network.page(request.copy(url = english.toString()), "https://$englishHost/")
                 val actual = document.baseUri().toHttpUrlOrNull()
                 document.takeIf {
@@ -201,12 +202,16 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 }
             }
         }
-        val document = russian.await()
-        if (document != null && document.attr("data-response-code") !in setOf("404", "410")) {
-            fallback.cancel()
-            return@coroutineScope document
+        val first = select<Document?> {
+            russian.onAwait { it }
+            fallback.onAwait { it }
         }
-        fallback.await() ?: document
+        if (first != null && first.attr("data-response-code") !in setOf("404", "410")) {
+            russian.cancel()
+            fallback.cancel()
+            return@coroutineScope first
+        }
+        fallback.await() ?: russian.await()
             ?: throw ErrorLoadingException("Ebalka: ни один адрес не открыл этот ролик.")
     }
 
@@ -216,7 +221,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             url = address.toString(),
             headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE),
         )
-        return RequestLimits.optional(2800) { Network.page(localized, "https://$host/") }
+        val timeout = if (host == DEFAULT_RUSSIAN_HOST && videoId(url) != null) 7_500L else 2_800L
+        return RequestLimits.optional(timeout) { Network.page(localized, "https://$host/") }
     }
 
     private fun isRequestedVideo(document: Document, id: String): Boolean {
@@ -238,11 +244,16 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     ): Document = coroutineScope {
         val path = url.encodedPath.trimEnd('/')
         val video = videoId(url)
-        val hosts = (listOfNotNull(catalogueHost, url.host) + mirrors).distinct()
+        val preferred = if (video != null) listOfNotNull(url.host, catalogueHost)
+            else listOfNotNull(catalogueHost, url.host)
+        val hosts = (preferred + mirrors).distinct()
         val replies = Channel<Document?>(hosts.size)
         val requests = hosts.mapIndexed { index, host ->
             launch {
-                if (index > 0) delay(index * 125L)
+                if (index > 0) {
+                    val headStart = if (video != null && host != DEFAULT_RUSSIAN_HOST) 300L else 0L
+                    delay(index * 125L + headStart)
+                }
                 replies.send(requestMirror(request, url, host))
             }
         }

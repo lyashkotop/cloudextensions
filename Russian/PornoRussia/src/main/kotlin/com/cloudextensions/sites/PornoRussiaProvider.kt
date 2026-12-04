@@ -29,7 +29,7 @@ class PornoRussiaProvider : RussianProvider(
         id = "PornoRussia",
         title = "1. Порно Россия ТВ",
         origin = "https://pornorussia.mobi",
-        cards = "a.th[href*=video.php?mov=]:has(img)",
+        cards = "a.th[href*=video.php?mov=]:has(img), a.th[href*=/v/]:has(img)",
         link = "a.th[href]",
         titleSelector = ".th-description",
         detailTitleSelector = ".container > h1",
@@ -45,6 +45,11 @@ class PornoRussiaProvider : RussianProvider(
             Section("Любительское", "/c/lyubitelskoe.html"),
             Section("Русские пары", "/c/para.html"),
             Section("Студентки 18+", "/c/student.html"),
+            Section("Массаж", "/c/massazh.html"),
+            Section("Ретро", "/c/retro.html"),
+            Section("Кухня", "/c/kuhnya.html"),
+            Section("На работе", "/c/na-rabote.html"),
+            Section("Анал", "/c/anal-porno.html"),
         ),
     ),
 ) {
@@ -66,7 +71,7 @@ class PornoRussiaProvider : RussianProvider(
         val localized = request.copy(headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE))
         address.queryParameter(queryKey)?.let { return searchCatalogue(localized, address, it) }
         var document = super.page(localized)
-        if (address.encodedPath == "/video.php") {
+        if (address.encodedPath == "/video.php" || canonicalVideoPath.matches(address.encodedPath)) {
             if (!isVideo(document, address)) {
                 document = super.page(localized.copy(headers = localized.headers + ("Cache-Control" to "no-cache")))
             }
@@ -82,9 +87,13 @@ class PornoRussiaProvider : RussianProvider(
 
     private fun isVideo(document: Document, requested: HttpUrl): Boolean {
         val actual = document.baseUri().toHttpUrlOrNull() ?: return false
-        return actual.host == requested.host && actual.encodedPath == requested.encodedPath &&
-            actual.queryParameter("mov") == requested.queryParameter("mov") &&
-            document.selectFirst(".video-container #player") != null
+        if (actual.host != requested.host || document.selectFirst(".video-container #player") == null) return false
+        if (canonicalVideoPath.matches(actual.encodedPath)) {
+            // The public mov route now redirects to a same-site canonical video page.
+            return requested.encodedPath == "/video.php" || actual.encodedPath == requested.encodedPath
+        }
+        return actual.encodedPath == requested.encodedPath &&
+            actual.queryParameter("mov") == requested.queryParameter("mov")
     }
 
     private fun nextCatalogueUrl(url: String): HttpUrl? =
@@ -188,6 +197,14 @@ class PornoRussiaProvider : RussianProvider(
         )
     }
 
+    override suspend fun reviewMetadata(document: Document, detail: VideoDetail): VideoDetail {
+        val declared = playerScripts(document).mapNotNull { parse(playerFile, it) }
+        if (declared.isNotEmpty() && declared.all(::serverUnavailable)) {
+            throw ErrorLoadingException("Видео удалено или недоступно")
+        }
+        return detail
+    }
+
     override suspend fun loadLinks(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
     ): Boolean {
@@ -231,6 +248,7 @@ class PornoRussiaProvider : RussianProvider(
         const val routeKey = "_ce_route"
         val pageSuffix = Regex("""-(\d+)$""")
         val pagePath = Regex("""/c/[^/]+-[0-9]+\.html""")
+        val canonicalVideoPath = Regex("""/v/[^/]+\.html""")
         val word = Regex("""[\p{L}\p{N}]+""")
         val playerFile = Regex("""\bnew\s+Playerjs\s*\(\s*\{[^}]*?\bfile\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""")
         val posterField = Regex("""\.api\(\s*["']poster["']\s*,\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""")

@@ -7,5 +7,5 @@
   "category": "Russian",
   "language": "ru",
   "runtime": "kotlin",
-  "description": "Poebon — Kotlin: source metadata, pagination, category filters and previews."
+  "description": "Poebon — Kotlin: родные категории, поиск, теги и плеер сайта."
 }
