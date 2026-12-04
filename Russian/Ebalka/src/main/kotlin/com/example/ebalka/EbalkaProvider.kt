@@ -113,7 +113,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
-        val russian = async { RequestLimits.optional(3500) { russianPage(request, target) } }
+        val russian = async { RequestLimits.optional(3500) { russianPage(request, target, requireCards = true) } }
         val fallback = async {
             delay(200)
             val english = target.newBuilder().host(englishHost).build()
@@ -181,7 +181,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             actual.encodedPath.trimEnd('/') == "/search" && actual.queryParameter("q") == term
     }
 
-    private suspend fun russianPage(request: PageRequest, url: HttpUrl): Document = coroutineScope {
+    private suspend fun russianPage(request: PageRequest, url: HttpUrl, requireCards: Boolean = false): Document = coroutineScope {
         val path = url.encodedPath.trimEnd('/')
         val video = videoId(url)
         val hosts = (listOfNotNull(catalogueHost, url.host) + mirrors).distinct()
@@ -207,7 +207,9 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 } else {
                     if (actual.encodedPath.trimEnd('/') != path ||
                         actual.queryParameter("q") != url.queryParameter("q")) return@repeat
-                    if (document.selectFirst("html[lang=ru]") == null) return@repeat
+                    val language = document.selectFirst("html")?.attr("lang").orEmpty().substringBefore('-')
+                    if (!language.equals("ru", ignoreCase = true)) return@repeat
+                    if (requireCards && document.selectFirst(spec.cards) == null) return@repeat
                     catalogueHost = actual.host
                 }
                 return@coroutineScope document
@@ -236,7 +238,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val result = RequestLimits.optional(8000) { super.getMainPage(page, request) }
+        // Leave time inside the homepage listing deadline to restore a saved row.
+        val result = RequestLimits.optional(4500) { super.getMainPage(page, request) }
         val rows = result?.items.orEmpty().filter { it.list.isNotEmpty() }
             .map { row -> row.copy(list = localizeListing(row.list)) }
         if (page == 1 && spec.sections.any { it.path == request.data }) {
