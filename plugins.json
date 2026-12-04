@@ -600,9 +600,9 @@
     "fileHash": "sha256-6c22a9173ae1f0a4cfae0c9a50f3c6b2de274d589fc1b67c371bcd6a3b6b1d90"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/English/359/TubeSafari.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/English/360/TubeSafari.cs3",
     "status": 1,
-    "version": 359,
+    "version": 360,
     "apiVersion": 1,
     "name": "3 · EN · TubeSafari",
     "internalName": "TubeSafari",
@@ -616,8 +616,8 @@
     ],
     "language": "en",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/TubeSafari.jpg",
-    "fileSize": 312596,
-    "fileHash": "sha256-342978beb274280c3bf338fd42c85cfdc7d4debab32d67a61eeb00b8c91fef7c"
+    "fileSize": 317402,
+    "fileHash": "sha256-487f5388bc793efb54c5583af4ef27746ae2f4902ebbadd4110e6a99840e5b86"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/English/359/Xnxx.cs3",
