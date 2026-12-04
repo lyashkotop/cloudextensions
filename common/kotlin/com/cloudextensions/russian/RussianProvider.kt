@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jsoup.nodes.Document
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Element
 
 /** Native Kotlin implementation shared by source profiles across all language groups. No legacy provider delegation. */
@@ -249,15 +250,47 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         return related(document, detail, url)
     }
 
+    protected open fun nativeRelatedCards(document: Document): List<VideoCard> =
+        document.select(spec.related).flatMap { Metadata.cards(it, spec) }
+
+    protected open fun relatedCategoryUrls(document: Document): List<String> = emptyList()
+
+    protected fun publishedRelatedCategories(document: Document): List<String> =
+        document.select(spec.tagSelector)
+            .filter { ContentPolicy.accepts(it.text(), source = spec.id) }
+            .map { it.absUrl("href") }
+
     protected open suspend fun related(document: Document,detail: VideoDetail,url: String): List<SearchResponse> {
         val result=LinkedHashMap<String,VideoCard>()
         fun add(cards: List<VideoCard>) { for(card in cards)if (Metadata.catalogueKey(spec.id, card.url) != Metadata.catalogueKey(spec.id, url)) result.putIfAbsent(Metadata.catalogueKey(spec.id, card.url), card) }
-        for(container in document.select(spec.related))add(Metadata.cards(container,spec))
+        add(nativeRelatedCards(document))
         if(result.isEmpty()) {
             val endpoint=document.selectFirst("#related-videos[hx-get]")?.attr("hx-get")?.let { absolute(document.baseUri(),it) }
             if(endpoint!=null && URI(endpoint).host==URI(document.baseUri()).host) {
                 try { add(Metadata.cards(page(PageRequest(endpoint)),spec)) }catch(e:CancellationException){throw e}catch(_:Exception){}
             }
+        }
+        if (result.size < RECOMMENDATION_LIMIT) {
+            val origin = document.baseUri().toHttpUrlOrNull()
+            val categories = relatedCategoryUrls(document).asSequence().mapNotNull { it.toHttpUrlOrNull() }
+                .filter { it.host == origin?.host && it.encodedPath != "/" }
+                .distinct().take(3).toList()
+            val batches = coroutineScope {
+                categories.map { category ->
+                    async {
+                        RequestLimits.optional(1_400) {
+                            val listing = Network.catalogue { page(PageRequest(category.toString())) }
+                            val address = listing.baseUri().toHttpUrlOrNull()
+                            if (address?.host != category.host ||
+                                address.encodedPath.trimEnd('/') != category.encodedPath.trimEnd('/')) {
+                                return@optional emptyList()
+                            }
+                            Metadata.cards(listing, spec).take(24)
+                        }.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            batches.forEach(::add)
         }
         if (result.size < RECOMMENDATION_LIMIT) {
             val count = if (spec.id in recommendFromSearch) 3 else 1

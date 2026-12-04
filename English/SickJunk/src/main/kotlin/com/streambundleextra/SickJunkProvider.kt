@@ -1,10 +1,7 @@
 package com.streambundleextra
 import com.cloudextensions.russian.*
 import com.lagradost.cloudstream3.ErrorLoadingException
-import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import org.jsoup.nodes.Document
 class SickJunkProvider: RussianProvider(SiteSpec(
@@ -48,17 +45,14 @@ class SickJunkProvider: RussianProvider(SiteSpec(
         return Playback.linksFromPage(name, mainUrl, data, document, emptyList(), subtitleCallback, callback)
     }
 
-    override suspend fun related(document: Document, detail: VideoDetail, url: String): List<SearchResponse> {
-        val cards = Metadata.cards(document, spec.copy(
+    override val relatedBudgetMillis = 2_600L
+
+    override fun relatedCategoryUrls(document: Document) = publishedRelatedCategories(document)
+
+    override fun nativeRelatedCards(document: Document): List<VideoCard> =
+        Metadata.cards(document, spec.copy(
             cards = "article .yarpp-related a.yarpp-thumbnail:has(img)",
             link = "a[href]",
             titleSelector = ".yarpp-thumbnail-title",
-        )).filter { it.url != url }
-        return if (cards.isEmpty()) super.related(document, detail, url) else cards.map { card ->
-            newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
-                posterUrl = card.poster
-                posterHeaders = Network.imageHeaders(card.poster, url)
-            }
-        }
-    }
+        ))
 }

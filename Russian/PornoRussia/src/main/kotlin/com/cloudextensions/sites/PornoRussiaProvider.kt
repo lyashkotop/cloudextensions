@@ -49,6 +49,9 @@ class PornoRussiaProvider : RussianProvider(
     ),
 ) {
     override val requiresListingReview = true
+    override val relatedBudgetMillis = 2_600L
+
+    override fun relatedCategoryUrls(document: Document) = publishedRelatedCategories(document)
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(searchCursor(term, spec.sections.map { it.path }).toString())

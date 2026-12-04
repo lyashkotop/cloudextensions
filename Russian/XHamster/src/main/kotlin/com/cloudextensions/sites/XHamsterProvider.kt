@@ -28,6 +28,23 @@ class XHamsterProvider : RussianProvider(
     ),
 ) {
     override val requiresListingReview = true
+    override val relatedBudgetMillis = 2_600L
+
+    override fun relatedCategoryUrls(document: Document): List<String> {
+        val state = EmbeddedPlayers.initials(document) ?: return emptyList()
+        val videoId = state.optJSONObject("videoEntity")?.optString("id").orEmpty()
+        val component = state.optJSONObject("videoTagsComponent") ?: return emptyList()
+        if (videoId.isBlank() || component.optString("videoId") != videoId) return emptyList()
+        val tags = component.optJSONArray("tags") ?: return emptyList()
+        return (0 until tags.length()).mapNotNull { index ->
+            val tag = tags.optJSONObject(index) ?: return@mapNotNull null
+            val url = tag.optString("url").toHttpUrlOrNull() ?: return@mapNotNull null
+            url.toString().takeIf {
+                tag.optBoolean("isCategory") && url.encodedPath.startsWith("/categories/") &&
+                    ContentPolicy.accepts(tag.optString("name"), source = spec.id)
+            }
+        }
+    }
 
     private val catalogueAgent =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

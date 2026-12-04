@@ -20,10 +20,14 @@ class ThisVidProvider: RussianProvider(SiteSpec(
  tagSelector=".box ul.description a[href*=/tags/], .box ul.description a[href*=/categories/]",
  descriptionSelector=".box ul.description > li:first-child p",
  durationSelector=".box .title-description:matchesOwn([0-9]+:[0-9]{2})",
+ related="#list_videos_related_videos2_items, #list_videos_related_videos_items",
  sections=listOf(Section("Latest","/"),Section("Popular","/popular/"))
 )) {
     override var lang = "en"
     override val requiresListingReview = true
+    override val relatedBudgetMillis = 2_600L
+
+    override fun relatedCategoryUrls(document: Document) = publishedRelatedCategories(document)
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())
