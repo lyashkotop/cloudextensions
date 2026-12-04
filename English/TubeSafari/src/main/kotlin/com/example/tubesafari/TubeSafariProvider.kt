@@ -1,5 +1,8 @@
 package com.example.tubesafari
 import com.cloudextensions.russian.*
+import com.lagradost.cloudstream3.ErrorLoadingException
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.utils.ExtractorLink
 import org.jsoup.nodes.Document
 import okhttp3.HttpUrl.Companion.toHttpUrl
 class TubeSafariProvider: RussianProvider(SiteSpec(
@@ -22,11 +25,52 @@ class TubeSafariProvider: RussianProvider(SiteSpec(
    .addPathSegment(Metadata.clean(term).replace(' ', '-')).build().toString())
 
  override suspend fun enrichMetadata(document: Document, detail: VideoDetail): VideoDetail =
-  DetailEnrichment.verifyOriginal(document, spec, detail, budget = 3_500, allowUnverified = true)
+  verifyOriginal(document, detail, budget = 3_500, allowUnverified = true)
+
  override suspend fun reviewMetadata(document: Document, detail: VideoDetail): VideoDetail =
-  DetailEnrichment.verifyOriginal(document, spec, detail, budget = 2_500)
+  verifyOriginal(document, detail, budget = 2_500)
+
  override suspend fun reviewHomeMetadata(document: Document, detail: VideoDetail): VideoDetail =
-  DetailEnrichment.verifyOriginal(document, spec, detail, budget = 800, allowUnverified = true)
+  verifyOriginal(document, detail, budget = 800, allowUnverified = true)
+
+ private suspend fun verifyOriginal(
+  document: Document, detail: VideoDetail, budget: Long, allowUnverified: Boolean = false,
+ ): VideoDetail {
+  val txxx = TxxxVideo.from(document)
+   ?: return DetailEnrichment.verifyOriginal(document, spec, detail, budget, allowUnverified)
+  if (DetailEnrichment.isUnavailable(document)) throw ErrorLoadingException("Видео удалено или недоступно")
+  val source = RequestLimits.optional(budget) {
+   try {
+    Result.success(txxx.metadata())
+   } catch (error: ErrorLoadingException) {
+    Result.failure(error)
+   }
+  }?.getOrThrow()
+  if (source == null) {
+   if (allowUnverified) return detail
+   throw ErrorLoadingException("Не удалось проверить оригинал")
+  }
+  if (!ContentPolicy.accepts(source.title, source.tags, source.description, spec.id)) {
+   throw ErrorLoadingException("Видео скрыто фильтром категорий")
+  }
+  return DetailEnrichment.merge(detail, source).copy(tags = (detail.tags + source.tags).distinctBy(String::lowercase))
+ }
+
+ override suspend fun loadLinks(
+  data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
+ ): Boolean {
+  val document = page(PageRequest(data))
+  val txxx = TxxxVideo.from(document)
+  if (txxx != null) {
+   verifyOriginal(document, readMetadata(document), 3_500)
+   val streams = RequestLimits.optional(4_000) { txxx.sources() }.orEmpty()
+   if (streams.isNotEmpty() && Playback.linksFromPage(
+     name, mainUrl, data, Document.createShell(txxx.playerUrl), streams, subtitleCallback, callback, useResolvedUrl = true,
+    )) return true
+  }
+  return Playback.linksFromPage(name, mainUrl, data, document, emptyList(), subtitleCallback, callback)
+ }
+
  override fun readMetadata(document: Document): VideoDetail {
   val detail = super.readMetadata(document)
   if (detail.title.isNotBlank() || document.selectFirst("iframe#video2") == null) return detail
