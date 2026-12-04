@@ -13,13 +13,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 
-internal class TxxxVideo private constructor(private val id: String) {
-    val playerUrl = "$ORIGIN/embed/$id/"
+internal class PartnerVideo private constructor(private val id: String, private val origin: String) {
+    val playerUrl = "$origin/embed/$id/"
 
     suspend fun metadata(): VideoDetail {
         val number = id.toLong()
         val bucket = "${number / 1_000_000 * 1_000_000}/${number / 1_000 * 1_000}"
-        val raw = Network.page(PageRequest("$ORIGIN/api/json/video/86400/$bucket/$id.json"), playerUrl)
+        val raw = Network.page(PageRequest("$origin/api/json/video/86400/$bucket/$id.json"), playerUrl)
         val video = JSONObject(raw.wholeText()).optJSONObject("video")
             ?.takeIf { it.optString("video_id") == id }
             ?: throw ErrorLoadingException("Оригинал видео не подтверждён")
@@ -43,7 +43,7 @@ internal class TxxxVideo private constructor(private val id: String) {
     }
 
     suspend fun sources(): List<Playback.Source> {
-        val endpoint = ORIGIN.toHttpUrl().newBuilder().encodedPath("/api/videofile.php")
+        val endpoint = origin.toHttpUrl().newBuilder().encodedPath("/api/videofile.php")
             .addQueryParameter("video_id", id).addQueryParameter("lifetime", "8640000").build()
         val raw = Network.page(PageRequest(endpoint.toString()), playerUrl)
         val files = JSONArray(raw.wholeText())
@@ -59,18 +59,27 @@ internal class TxxxVideo private constructor(private val id: String) {
     }
 
     companion object {
-        private const val ORIGIN = "https://txxx.com"
-        private val hosts = setOf("videotxxx.com", "txxx.com", "txxx.me")
+        private data class Partner(val origin: String, val prefix: String)
+
+        private val txxx = Partner("https://txxx.com", "txxx_")
+        private val pornl = Partner("https://pornl.com", "pl")
+        private val upornia = Partner("https://upornia.com", "up")
+        private val partners = mapOf(
+            "videotxxx.com" to txxx, "txxx.com" to txxx, "txxx.me" to txxx,
+            "videopornl.com" to pornl, "pornl.com" to pornl,
+            "videoupornia.com" to upornia, "upornia.com" to upornia,
+        )
         private val embedPath = Regex("""^/embed/([0-9]{1,18})/?$""")
 
-        fun from(page: Document): TxxxVideo? {
+        fun from(page: Document): PartnerVideo? {
             val frame = page.selectFirst("iframe#video2") ?: return null
             val address = frame.absUrl("data-src").ifBlank { frame.absUrl("src") }.toHttpUrlOrNull() ?: return null
-            if (!address.isHttps || address.host.removePrefix("www.") !in hosts) return null
+            if (!address.isHttps) return null
+            val partner = partners[address.host.removePrefix("www.")] ?: return null
             val id = embedPath.matchEntire(address.encodedPath)?.groupValues?.get(1) ?: return null
             val listedId = page.baseUri().toHttpUrlOrNull()?.queryParameter("id")
-            if (listedId?.startsWith("txxx_") == true && listedId != "txxx_$id") return null
-            return TxxxVideo(id)
+            if (listedId?.startsWith(partner.prefix) == true && listedId != partner.prefix + id) return null
+            return PartnerVideo(id, partner.origin)
         }
     }
 }

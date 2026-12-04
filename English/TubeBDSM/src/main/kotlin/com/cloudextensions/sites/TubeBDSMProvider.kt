@@ -68,6 +68,9 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   }
  }catch(_:Exception){null}catch(_:LinkageError){null}
  private fun requirePublicVideo(document: Document) {
+  if (document.attr("data-partner-video-unavailable") == "true") {
+   throw ErrorLoadingException("Видео удалено или недоступно")
+  }
   if (PlayerConfig.requiresPaidAccess(document)) {
    throw ErrorLoadingException("FapHouse ограничил доступ к полной версии видео")
   }
@@ -110,7 +113,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
  }
  override suspend fun loadLinks(data:String,isCasting:Boolean,subtitleCallback:(SubtitleFile)->Unit,callback:(ExtractorLink)->Unit):Boolean {
   val request = russian(canonicalPartnerRequest(PageRequest(data)))
-  val document = super.page(request)
+  val document = page(request)
   requirePublicVideo(document)
   if (URI(document.baseUri()).host?.removePrefix("www.") == "pawg.porn") {
    val stream = pawgStream(document) ?: return false

@@ -12,7 +12,10 @@ object AbxxxMetadata {
         val bucket="${number/1_000_000*1_000_000}/${number/1000*1000}"
         val raw=Network.page(PageRequest("$origin/api/json/video/86400/$bucket/$id.json"),page.baseUri()).wholeText()
         val video=JSONObject(raw).optJSONObject("video") ?: return page
-        if(video.optString("video_id")!=id || video.optString("is_private")=="1")return page
+        if (video.optString("video_id") != id) return page
+        if (video.optString("is_private") == "1" || video.optString("status_id").let { it.isNotBlank() && it != "1" }) {
+            return page.clone().apply { attr("data-partner-video-unavailable", "true") }
+        }
         val result=page.clone()
         result.body().appendElement("h1").text(video.optString("title"))
         result.body().appendElement("div").addClass("video-desc").text(video.optString("description"))

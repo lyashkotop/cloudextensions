@@ -34,14 +34,20 @@ object EmbeddedPlayers {
         if(standard!=null)for(i in 0 until standard.length())standard.optJSONObject(i)?.let(::add)
         return result
     }
+    private val videoApiHosts = setOf(
+        "abxxx.com", "bdsmx-porn.com", "bdsmx.tube",
+        "abbdsm.com", "ablesbian.com", "fapornot.com", "inporn.com", "lesbigo.com", "pornl.com", "xmilf.com",
+    )
+    private val videoApiPath = Regex("^/videos?/(\\d+)(?:/|$)")
+
     internal fun abOrigin(page: Document): String? {
         val uri=try{URI(page.baseUri())}catch(_:Exception){return null}
         val host = uri.host.orEmpty().removePrefix("www.")
-        return "https://$host".takeIf { host in setOf("abxxx.com", "bdsmx-porn.com", "bdsmx.tube") }
+        return "https://$host".takeIf { host in videoApiHosts }
     }
     internal fun abId(page:Document):String? {
         if (abOrigin(page) == null) return null
-        return Regex("^/video/(\\d+)(?:/|$)").find(URI(page.baseUri()).path.orEmpty())?.groupValues?.get(1)
+        return videoApiPath.find(URI(page.baseUri()).path.orEmpty())?.groupValues?.get(1)
     }
     fun decodeAb(value:String):String? = try {
         val alphabet="АВСDЕFGHIJKLМNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,~"

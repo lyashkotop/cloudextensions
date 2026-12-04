@@ -36,12 +36,12 @@ class TubeSafariProvider: RussianProvider(SiteSpec(
  private suspend fun verifyOriginal(
   document: Document, detail: VideoDetail, budget: Long, allowUnverified: Boolean = false,
  ): VideoDetail {
-  val txxx = TxxxVideo.from(document)
+  val partner = PartnerVideo.from(document)
    ?: return DetailEnrichment.verifyOriginal(document, spec, detail, budget, allowUnverified)
   if (DetailEnrichment.isUnavailable(document)) throw ErrorLoadingException("Видео удалено или недоступно")
   val source = RequestLimits.optional(budget) {
    try {
-    Result.success(txxx.metadata())
+    Result.success(partner.metadata())
    } catch (error: ErrorLoadingException) {
     Result.failure(error)
    }
@@ -60,12 +60,12 @@ class TubeSafariProvider: RussianProvider(SiteSpec(
   data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
  ): Boolean {
   val document = page(PageRequest(data))
-  val txxx = TxxxVideo.from(document)
-  if (txxx != null) {
+  val partner = PartnerVideo.from(document)
+  if (partner != null) {
    verifyOriginal(document, readMetadata(document), 3_500)
-   val streams = RequestLimits.optional(4_000) { txxx.sources() }.orEmpty()
+   val streams = RequestLimits.optional(4_000) { partner.sources() }.orEmpty()
    if (streams.isNotEmpty() && Playback.linksFromPage(
-     name, mainUrl, data, Document.createShell(txxx.playerUrl), streams, subtitleCallback, callback, useResolvedUrl = true,
+     name, mainUrl, data, Document.createShell(partner.playerUrl), streams, subtitleCallback, callback, useResolvedUrl = true,
     )) return true
   }
   return Playback.linksFromPage(name, mainUrl, data, document, emptyList(), subtitleCallback, callback)
