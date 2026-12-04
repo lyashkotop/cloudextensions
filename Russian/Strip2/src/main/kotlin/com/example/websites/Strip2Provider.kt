@@ -47,7 +47,8 @@ class Strip2Provider: RussianProvider(SiteSpec(
         Section("Gina Gerson","/videocat/tag/gina-gerson/"),
         Section("Rocco Siffredi","/videocat/tag/rocco-siffredi/"),
     )
-)) {
+)), PosterSource {
+    override val reuseConfirmedPosters = true
     override val requiresListingReview = true
     override val relatedBudgetMillis = 2_000L
 
@@ -55,12 +56,12 @@ class Strip2Provider: RussianProvider(SiteSpec(
 
     override fun readMetadata(document: Document): VideoDetail {
         val detail = super.readMetadata(document)
-        val published = document.select("meta[property=og:image], meta[itemprop=thumbnailUrl], video[poster]")
-            .asSequence().mapNotNull {
-                Metadata.imageUrl(document.baseUri(), it.attr("content").ifBlank { it.attr("poster") })
-            }.firstOrNull { it.toHttpUrlOrNull()?.let { image -> image.isHttps && image.query == null } == true }
-        return if (published == null) detail else detail.copy(poster = published)
+        val poster = Strip2Posters.published(document).firstOrNull() ?: detail.poster
+        return detail.copy(poster = poster)
     }
+
+    override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String? =
+        Strip2Posters.resolve(url, poster, headers)
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         // CloudStream requests all rows together. A failed category should not cancel the home page.

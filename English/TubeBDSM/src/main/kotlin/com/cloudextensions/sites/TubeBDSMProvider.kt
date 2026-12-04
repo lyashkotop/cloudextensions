@@ -27,7 +27,14 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
 
  override fun isSearchResult(document: Document, route: PageRequest): Boolean {
   val actual = document.baseUri().toHttpUrlOrNull() ?: return false
-  if (!actual.encodedPath.split('/').contains("search")) return false
+  val requested = route.url.toHttpUrlOrNull() ?: return false
+  if ("search" !in actual.pathSegments) {
+   if (reuseCategoryRedirect(route, document)) return true
+   val actualPath = actual.encodedPath.trimEnd('/')
+   return actual.host == requested.host && "category" in requested.pathSegments &&
+    actualPath == requested.encodedPath.trimEnd('/') &&
+    document.selectFirst("h1.content-header-title > span") != null
+  }
   val heading = document.selectFirst("h1.content-header-title") ?: return false
   val label = heading.selectFirst("span")?.text()
   if (label.equals("Popular videos", ignoreCase = true) || label.equals("Популярные видео", ignoreCase = true)) return false
@@ -41,6 +48,13 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   val parts = actual.pathSegments.filter(String::isNotBlank)
   val category = parts.getOrNull(parts.lastIndex - 1)
   return category == "category" && document.selectFirst("h1.content-header-title > span") != null
+ }
+ override fun reuseCategoryRedirect(route: PageRequest, document: Document): Boolean {
+  if (!acceptsCategoryRedirect(route, document)) return false
+  val requested = route.url.toHttpUrlOrNull() ?: return false
+  val actual = document.baseUri().toHttpUrlOrNull() ?: return false
+  val query = requested.queryParameter("q")?.trim()?.replace(Regex("\\s+"), "-") ?: return false
+  return actual.host == requested.host && actual.pathSegments.lastOrNull { it.isNotBlank() }.equals(query, true)
  }
  private fun russian(request: PageRequest) =
   request.copy(headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE))

@@ -154,6 +154,8 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
 
     protected open fun acceptsCategoryRedirect(route: PageRequest, document: Document): Boolean = false
 
+    protected open fun reuseCategoryRedirect(route: PageRequest, document: Document): Boolean = false
+
     private suspend fun fetchSearchPage(route: PageRequest, taxonomy: Boolean = false, term: String? = null): SearchPage {
         val document = page(route.copy(allowNotFound = true))
         val actual = URI(document.baseUri())
@@ -169,8 +171,10 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
                     acceptsCategoryRedirect(route, document)) &&
                 document.selectFirst(spec.cards) != null
             ) {
-                redirects[term] = Section(term, document.baseUri())
-                return SearchPage(emptyList(), null)
+                if (!reuseCategoryRedirect(route, document)) {
+                    redirects[term] = Section(term, document.baseUri())
+                    return SearchPage(emptyList(), null)
+                }
             }
         }
         if (taxonomy) {
