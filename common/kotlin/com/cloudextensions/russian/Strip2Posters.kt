@@ -18,7 +18,7 @@ object Strip2Posters {
         val candidates = mutableSetOf<String>()
         for (revalidate in listOf(false, true)) {
             val request = PageRequest(url, headers = if (revalidate) mapOf("Cache-Control" to "no-cache") else emptyMap())
-            val document = RequestLimits.optional(if (revalidate) 1_000 else 650) {
+            val document = RequestLimits.optional(if (revalidate) 1_500 else 1_250) {
                 Network.page(request, headers["Referer"] ?: url)
             } ?: continue
             val actual = document.baseUri().toHttpUrlOrNull()?.newBuilder()

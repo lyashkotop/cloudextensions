@@ -1353,7 +1353,11 @@ class ReliableProvider(
             val poster = if (provider == null || ready) existing else {
                 val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
-                val budget = if (needsReplacement) 1600L else EXISTING_POSTER_REPAIR_MS
+                val budget = when {
+                    providerId == "Strip2" -> 1_900L
+                    needsReplacement -> 1_600L
+                    else -> EXISTING_POSTER_REPAIR_MS
+                }
                 resolvePoster(provider, url, existing, headers, timeoutMs = budget)?.takeUnless {
                     PosterRequests.knownUnavailable(it, headers)
                 } ?: existing.also {
