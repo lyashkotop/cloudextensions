@@ -1,12 +1,12 @@
 {
-  "version": 365,
-  "sourceCommit": "1d3e67cfa2129b205cb6e2b3b844f3f672dbc913",
+  "version": 366,
+  "sourceCommit": "c97a52d8e03c0cb2bf057eb8202c9d3207297d76",
   "packageLayout": "versioned",
   "plugins": 33,
   "rebuilt": [
-    "Perdol"
+    "PornoRussia"
   ],
-  "dexClasses": 14894,
+  "dexClasses": 14895,
   "entryRegistrationsValidated": 33,
   "kotlinProviders": 33
 }
