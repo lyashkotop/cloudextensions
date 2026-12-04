@@ -28,7 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 
-private const val DEFAULT_RUSSIAN_HOST = "29ebalka.ru.actor"
+private const val DEFAULT_RUSSIAN_HOST = "ebalko.1bigboss.top"
 private const val HOME_SNAPSHOT_MAX_AGE_MS = 7 * 86_400_000L
 private const val LATEST_PATH = "/latest-videos/"
 private const val LATEST_BLOCK = "#list_videos_latest_videos_items, #list_videos_latest_videos"
@@ -74,8 +74,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     )
 )) {
     private val englishHost = "www.fuckingbear.com"
-    private val russianHost = Regex("""(?:[0-9]*ebalka|ebalka[0-9]+)\.ru\.actor""")
-    private val mirrors = listOf(DEFAULT_RUSSIAN_HOST, "39ebalka.ru.actor", "1ebalka.ru.actor", "ebalka1.ru.actor")
+    private val russianHost = Regex("""(?:ebalko\.1bigboss\.top|(?:[0-9]*ebalka|ebalka[0-9]+)\.ru\.actor)""")
+    private val mirrors = listOf(DEFAULT_RUSSIAN_HOST, "29ebalka.ru.actor", "39ebalka.ru.actor", "1ebalka.ru.actor", "ebalka1.ru.actor")
     @Volatile private var catalogueHost: String? = null
     private val russianText = Regex("[А-Яа-яЁё]")
 
