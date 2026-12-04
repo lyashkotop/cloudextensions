@@ -7,6 +7,7 @@ import com.cloudextensions.russian.MediaDuration
 import com.cloudextensions.russian.Metadata
 import com.cloudextensions.russian.Network
 import com.cloudextensions.russian.PageRequest
+import com.cloudextensions.russian.RECOMMENDATION_LIMIT
 import com.cloudextensions.russian.RequestLimits
 import com.cloudextensions.russian.applyVideoDuration
 
@@ -124,20 +125,27 @@ class XRares : MainAPI() {
 
     private suspend fun relatedVideos(url: String, vidId: String, tags: List<String>): List<SearchResponse> = coroutineScope {
         val current = videoId(url)
-        val related = if (vidId.isBlank()) emptyList() else RequestLimits.optional {
-            val html = JSONObject(recommendation(vidId)).optString("videos")
-            Jsoup.parse(html).select("div.col-lg-3").mapNotNull { it.toMainPageResult() }
-        }.orEmpty()
         fun eligible(cards: List<SearchResponse>) = cards.filter {
             videoId(it.url) != current && ContentPolicy.accepts(it.name)
         }.distinctBy { videoId(it.url) }
-        val visible = eligible(related)
-        if (visible.isNotEmpty()) return@coroutineScope visible
+        val visible = LinkedHashMap<String, SearchResponse>()
+        if (vidId.isNotBlank()) {
+            RequestLimits.optional(2_500) {
+                for (page in 1..3) {
+                    val html = JSONObject(recommendation(vidId, page)).optString("videos")
+                    val cards = eligible(Jsoup.parse(html).select("div.col-lg-3").mapNotNull { it.toMainPageResult() })
+                    val previous = visible.size
+                    for (card in cards) visible.putIfAbsent(videoId(card.url), card)
+                    if (visible.size >= RECOMMENDATION_LIMIT || visible.size == previous) break
+                }
+            }
+        }
+        if (visible.size >= RECOMMENDATION_LIMIT) return@coroutineScope visible.values.take(RECOMMENDATION_LIMIT)
         val matches = tags.asSequence().map(Metadata::clean).filter(String::isNotBlank)
             .filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(3).toList()
             .map { tag -> async { RequestLimits.optional(2200) { search(tag, 1).items }.orEmpty() } }
             .awaitAll().flatten()
-        eligible(visible + matches)
+        eligible(visible.values.toList() + matches).take(RECOMMENDATION_LIMIT)
     }
 
     private fun videoId(url: String): String {
@@ -146,7 +154,7 @@ class XRares : MainAPI() {
             ?: Metadata.catalogueKey("XRares", url)
     }
 
-    private suspend fun recommendation(vidId: String): String{
+    private suspend fun recommendation(vidId: String, page: Int): String{
         val response = app.post("$mainUrl/ajax/related_videos", headers = mapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0",
             "Accept" to "application/json, text/javascript, */*; q=0.01",
@@ -155,7 +163,7 @@ class XRares : MainAPI() {
             "X-Requested-With" to "XMLHttpRequest",
         ), data = mapOf(
             "video_id" to vidId,
-            "page" to "1",
+            "page" to page.toString(),
             "move" to "next"
         )).text
         return response

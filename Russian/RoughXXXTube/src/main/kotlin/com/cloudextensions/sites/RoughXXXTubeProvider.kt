@@ -21,7 +21,7 @@ class RoughXXXTubeProvider : RussianProvider(
         id = "RoughXXXTube",
         title = "1. RoughXXXTube",
         origin = "https://roughxxxtube.net",
-        cards = ".thumbs-wrap .thumb-item a.trd[href^=/ru/video/]:has(.thumb-image img)",
+        cards = ".thumbs-wrap .thumb-item a.trd:is([href^=/ru/video/], [href^=/en/video/]):has(.thumb-image img)",
         link = "a.trd[href]",
         titleSelector = "p",
         detailTitleSelector = ".content > h1",
