@@ -218,6 +218,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         if(meta.title.isBlank())throw ErrorLoadingException("Название не получено")
         return meta
     }
+    protected open val relatedBudgetMillis = 950L
     protected open suspend fun enrichMetadata(document: Document, detail: VideoDetail): VideoDetail = detail
     override suspend fun load(url: String): LoadResponse = loadDocument(url, page(PageRequest(url)))
 
@@ -227,7 +228,7 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
         if(!ContentPolicy.accepts(detail.title,detail.tags + Metadata.cardTags(url),detail.description, spec.id))throw ErrorLoadingException("Видео скрыто фильтром категорий")
         val posterHeaders = Network.imageHeaders(detail.poster, mainUrl.trimEnd('/') + "/")
         if (this !is PosterSource) ImagePrefetch.warm(detail.poster, posterHeaders)
-        val recommendations=RequestLimits.optional(950) { related(document,detail,url) }.orEmpty()
+        val recommendations=RequestLimits.optional(relatedBudgetMillis) { related(document,detail,url) }.orEmpty()
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url) {
             posterUrl=detail.poster
             this.posterHeaders=posterHeaders
@@ -258,17 +259,22 @@ open class RussianProvider(val spec: SiteSpec): MainAPI(),SearchPolicy,SearchMet
                 try { add(Metadata.cards(page(PageRequest(endpoint)),spec)) }catch(e:CancellationException){throw e}catch(_:Exception){}
             }
         }
-        if(result.isEmpty()) {
+        if (result.size < RECOMMENDATION_LIMIT) {
             val count = if (spec.id in recommendFromSearch) 3 else 1
             val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(count)
-                .ifEmpty { listOf(detail.title).filter { count > 1 && it.count(Char::isLetter) >= 8 && ContentPolicy.accepts(it) } }
-            val batches = coroutineScope {
-                terms.map { term ->
-                    async {
-                        RequestLimits.optional(if (count > 1) 800 else 950) { fetchSearchPage(searchRequest(term)).cards }.orEmpty()
+                .ifEmpty {
+                    listOf(detail.title).filter {
+                        result.isEmpty() && count > 1 && it.count(Char::isLetter) >= 8 && ContentPolicy.accepts(it)
                     }
-                }.awaitAll()
-            }
+                }
+            val budget = if (result.isEmpty()) 800L else 550L
+            val batches = RequestLimits.optional(budget) {
+                coroutineScope {
+                    terms.map { term ->
+                        async { RequestLimits.optional(budget) { fetchSearchPage(searchRequest(term)).cards }.orEmpty() }
+                    }.awaitAll()
+                }
+            }.orEmpty()
             batches.forEach(::add)
         }
         return result.values.map(::response)

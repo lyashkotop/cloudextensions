@@ -70,7 +70,7 @@ private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
 private const val HOME_REVIEW_BUDGET_MS = 3_500L
 private const val HOME_REVIEW_BATCH_SIZE = 3
 private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
-private const val RECOMMENDATION_LIMIT = 12
+internal const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 450L
 private const val EXISTING_POSTER_REPAIR_MS = 250L
 private val cardPrefetchSlots = Semaphore(2)
@@ -1279,11 +1279,13 @@ class ReliableProvider(
 
     private val recommendationPrefetch = Semaphore(1)
 
-    private fun recommendationCards(key: CardKey, proposed: List<SearchResponse>): List<SearchResponse> {
+    private fun recommendationCards(
+        key: CardKey, proposed: List<SearchResponse>, limit: Int = RECOMMENDATION_LIMIT,
+    ): List<SearchResponse> {
         val current = Metadata.catalogueKeys(providerId, key.url)
         fun visible(cards: List<SearchResponse>) = distinctListings(cards).asSequence()
             .filter { listingKeys(it).none(current::contains) && isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-            .take(RECOMMENDATION_LIMIT).toList()
+            .take(limit).toList()
         return visible(proposed).ifEmpty { visible(searchRecommendations[key].orEmpty()) }
     }
 
@@ -1319,14 +1321,16 @@ class ReliableProvider(
         if (!stripStablePoster(result.posterUrl)) result.posterUrl = Metadata.choosePoster(url, result.posterUrl)
         val initialRecommendations = result.recommendations.orEmpty()
         val recommendations = async {
-            val visible = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false))
+            val candidates = cards(initialRecommendations, expandTitles = false, warmPosters = false)
             if (providerId == "Strip2" && ContentPolicy.enabled) {
-                val deadline = System.nanoTime() + 3_800_000_000L
+                val eligible = recommendationCards(key, candidates, limit = RECOMMENDATION_LIMIT * 3)
+                val deadline = System.nanoTime() + 6_000_000_000L
                 val verified = withContext(Network.CacheDetail) {
-                    Network.catalogue { reviewedCards(visible, deadline, returnAfter = 6) }
+                    Network.catalogue { reviewedCards(eligible, deadline, returnAfter = RECOMMENDATION_LIMIT) }
                 }
-                return@async verified to emptyList()
+                return@async recommendationCards(key, verified) to emptyList()
             }
+            val visible = recommendationCards(key, candidates)
             var pending = emptyList<SearchResponse>()
             val checked = if (!ContentPolicy.enabled) visible else {
                 val deadline = System.nanoTime() + RECOMMENDATION_REVIEW_MS * 1_000_000L

@@ -3,9 +3,13 @@ package com.example.websites
 import com.cloudextensions.russian.*
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 
@@ -45,6 +49,7 @@ class Strip2Provider: RussianProvider(SiteSpec(
     )
 )) {
     override val requiresListingReview = true
+    override val relatedBudgetMillis = 2_000L
 
     private val dimensions = Regex("""(\d+)\s*[×x]\s*(\d+)""")
 
@@ -62,6 +67,35 @@ class Strip2Provider: RussianProvider(SiteSpec(
         val row = RequestLimits.optional(10_000L) { super.getMainPage(page, request) }
         return row?.takeIf { it.items.any { section -> section.list.isNotEmpty() } }
             ?: newHomePageResponse(emptyList(), false)
+    }
+
+    override suspend fun related(document: Document, detail: VideoDetail, url: String): List<SearchResponse> {
+        val native = document.select(spec.related).flatMap { Metadata.cards(it, spec) }.map(::response)
+        val address = document.baseUri().toHttpUrlOrNull() ?: return native
+        val categories = document.select(".info-table a[href*=/videocat/], a[itemprop=tag][href*=/videocat/]")
+            .asSequence().filter { ContentPolicy.accepts(it.text(), source = spec.id) }
+            .mapNotNull { address.resolve(it.attr("href")) }
+            .filter {
+                it.host == address.host && it.encodedPath.startsWith("/videocat/") &&
+                    it.encodedPath.trimEnd('/') != "/videocat/categories"
+            }.distinct().take(3).toList()
+        val relatedCategories = coroutineScope {
+            categories.map { category ->
+                async {
+                    RequestLimits.optional(1_250) {
+                        val listing = Network.cataloguePage(PageRequest(category.toString()), url)
+                        val actual = listing.baseUri().toHttpUrlOrNull()
+                        if (actual?.host != category.host || actual.encodedPath.trimEnd('/') != category.encodedPath.trimEnd('/')) {
+                            return@optional emptyList()
+                        }
+                        Metadata.cards(listing, spec).take(16).map(::response)
+                    }.orEmpty()
+                }
+            }.awaitAll().flatten()
+        }
+        return (native + relatedCategories)
+            .filterNot { Metadata.catalogueKey(spec.id, it.url) == Metadata.catalogueKey(spec.id, url) }
+            .distinctBy { Metadata.catalogueKey(spec.id, it.url) }
     }
 
     fun downloadableSources(document: Document): List<Playback.Source> = downloadSources(document, limitQuality = true)
