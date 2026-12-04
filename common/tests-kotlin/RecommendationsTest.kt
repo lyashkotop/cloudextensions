@@ -22,7 +22,7 @@ internal fun testRecommendations() = runBlocking {
         override var mainUrl = base
         override suspend fun load(url: String): LoadResponse {
             val id = url.substringAfterLast('/')
-            if (id == "slow") delay(3_000)
+            if (id == "slow") awaitCancellation()
             return newMovieLoadResponse("Sample clip", url, TvType.NSFW, url) {
                 when (id) {
                     "open" -> recommendations =
@@ -38,7 +38,7 @@ internal fun testRecommendations() = runBlocking {
     val api = ReliableProvider(provider)
     repeat(2) {
         val card = withTimeout(2_000) { api.load("$base/open") }
-        val expected = (listOf("good", "slow") + related.take(8)).map { "$base/$it" }
+        val expected = (listOf("good") + related.take(RECOMMENDATION_LIMIT - 1)).map { "$base/$it" }
         check(card.recommendations.orEmpty().map { it.url } == expected)
     }
 
