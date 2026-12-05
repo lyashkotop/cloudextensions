@@ -56,6 +56,12 @@ internal object NoodlePosters {
             maxRequestsPerHost = 10
         }).build()
     }
+    internal val storyboardClient by lazy {
+        assetClient.newBuilder().dispatcher(Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 10
+        }).build()
+    }
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
@@ -262,15 +268,25 @@ internal object NoodlePosters {
         }
     }
 
+    suspend fun replaceCoverWithFrame(
+        source: NoodlePosterSource, url: String, headers: Map<String, String>,
+    ): String? {
+        val declared = alternatives[NoodleCatalogue.identity(url)]
+            ?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2) }?.second
+            ?: RequestLimits.optional(2500) { remember(url, source.posterPage(url)) }
+            ?: return null
+        return fromPlayer(url, declared, headers, source.posterPlaybackReferer, replace = true)
+    }
+
     private suspend fun fromPlayer(
-        url: String, declared: Candidates, headers: Map<String, String>, referer: String,
+        url: String, declared: Candidates, headers: Map<String, String>, referer: String, replace: Boolean = false,
     ): String? = coroutineScope {
         val results = Channel<String?>(2)
         val track = launch { results.send(RequestLimits.optional(4200) {
             val trackUrl = declared.track ?: return@optional null
             val request = Request.Builder().url(trackUrl).header("Referer", url)
                 .header("User-Agent", Network.USER_AGENT).build()
-            val text = Network.read(request, assetClient) { response ->
+            val text = Network.read(request, storyboardClient) { response ->
                 if (!response.isSuccessful) return@read null
                 val body = response.body?.source() ?: return@read null
                 if (body.request(1_048_577L)) null else body.readUtf8()
@@ -280,7 +296,7 @@ internal object NoodlePosters {
         }) }
         val frame = launch { results.send(RequestLimits.optional(4700) {
             if (declared.videos.isEmpty()) null
-            else StoryboardPosters.fromVideo(url, declared.videos, referer)
+            else StoryboardPosters.fromVideo(url, declared.videos, referer, replace)
         }) }
         try {
             results.receive() ?: results.receive()

@@ -47,6 +47,7 @@ private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
 private const val NOODLE_SEARCH_PAGE_SIZE = 12
 private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
+private const val NOODLE_DUPLICATE_COVER_BUDGET_MS = 5_000L
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -103,7 +104,7 @@ class ReliableProvider(
     private val preferRussianSearch get() = providerId == "NoodleMagazine"
     override val searchTimeoutMs: Long? get() = if (providerId == "TubeBDSM") 32_000L else source.searchTimeoutMs
     private val searchBudgetMs get() = if (providerId == "TubeBDSM") 30_000L else LISTING_TIMEOUT_MS
-    private val searchPosterReserveMs get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + 500L else 0L
+    private val searchPosterReserveMs get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + NOODLE_DUPLICATE_COVER_BUDGET_MS + 500L else 0L
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
@@ -275,8 +276,13 @@ class ReliableProvider(
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
 
-    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> =
-        SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
+    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> {
+        val prepared = SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
+        val provider = source as? NoodlePosterSource ?: return prepared
+        return SearchPosters.replaceDuplicateCovers(prepared, NOODLE_DUPLICATE_COVER_BUDGET_MS) { card ->
+            Network.catalogue { NoodlePosters.replaceCoverWithFrame(provider, card.url, card.posterHeaders.orEmpty()) }
+        }
+    }
 
     private suspend fun withResolvedPosters(
         items: List<SearchResponse>, missingOnly: Boolean = false, home: Boolean = false,

@@ -45,7 +45,7 @@ internal object StoryboardPosters {
             val url = Metadata.imageUrl(base, line.trim().takeIf { "#xywh=" in it }) ?: return@mapNotNull null
             val (x, y, width, height) = coordinates.matchEntire(url.substringAfterLast('#'))
                 ?.groupValues?.drop(1)?.map(String::toInt) ?: return@mapNotNull null
-            if (width < 96 || height < 72) return@mapNotNull null
+            if (width < 96 || height < 48) return@mapNotNull null
             TimedFrame(start, end, Frame(url.substringBeforeLast('#'), x, y, width, height))
         }.take(3_000).toList()
         val midpoint = (frames.maxOfOrNull { it.end } ?: return emptyList()) / 2
@@ -77,6 +77,22 @@ internal object StoryboardPosters {
 
     fun saveCover(video: String, bitmap: Bitmap): String? = destination(video)?.let { saveBitmap(it, bitmap) }
 
+    suspend fun fingerprint(video: String, poster: String?): String? = withContext(Dispatchers.IO) {
+        val file = destination(video)?.takeIf { it.posterUrl() == poster && it.isFile } ?: return@withContext null
+        runCatching {
+            val hash = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    hash.update(buffer, 0, count)
+                }
+            }
+            hash.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
     private fun saveBitmap(destination: File, bitmap: Bitmap): String? {
         val folder = destination.parentFile ?: return null
         if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return null
@@ -94,11 +110,10 @@ internal object StoryboardPosters {
         }
     }
 
-    suspend fun fromVideo(video: String, sources: List<String>, referer: String): String? {
+    suspend fun fromVideo(video: String, sources: List<String>, referer: String, replace: Boolean): String? {
         val file = destination(video) ?: return null
-        cached(video)?.let { return it }
         return mediaSlots.withPermit {
-            cached(video)?.let { return@withPermit it }
+            if (!replace) cached(video)?.let { return@withPermit it }
             for (media in sources) {
                 val bitmap = decodeFrame(media, referer) ?: continue
                 return@withPermit try {
@@ -161,7 +176,7 @@ internal object StoryboardPosters {
         val destination = destination(video) ?: return null
         val request = Request.Builder().url(frame.sheet)
         headers.forEach { (key, value) -> request.header(key, value) }
-        val bytes = Network.read(request.build(), NoodlePosters.assetClient) { response ->
+        val bytes = Network.read(request.build(), NoodlePosters.storyboardClient) { response ->
             if (!response.isSuccessful) return@read null
             val body = response.body ?: return@read null
             val input = body.source()
