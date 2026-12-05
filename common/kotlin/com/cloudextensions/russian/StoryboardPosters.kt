@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
-import com.lagradost.cloudstream3.app
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -162,7 +161,7 @@ internal object StoryboardPosters {
         val destination = destination(video) ?: return null
         val request = Request.Builder().url(frame.sheet)
         headers.forEach { (key, value) -> request.header(key, value) }
-        val bytes = Network.read(request.build(), app.baseClient) { response ->
+        val bytes = Network.read(request.build(), NoodlePosters.assetClient) { response ->
             if (!response.isSuccessful) return@read null
             val body = response.body ?: return@read null
             val input = body.source()

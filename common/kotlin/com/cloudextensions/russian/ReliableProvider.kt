@@ -254,7 +254,9 @@ class ReliableProvider(
     private suspend fun repairSearchPoster(card: MovieSearchResponse): MovieSearchResponse {
         val provider = source as? PosterSource ?: return SearchPosters.repairFromDetail(card)
         val headers = card.posterHeaders.orEmpty()
-        val poster = resolvePoster(provider, card.url, card.posterUrl, headers)
+        val poster = if (provider is NoodlePosterSource && preferRussianSearch) {
+            Network.catalogue { resolvePoster(provider, card.url, card.posterUrl, headers, timeoutMs = 7_800L) }
+        } else resolvePoster(provider, card.url, card.posterUrl, headers)
         if (poster == null || poster == card.posterUrl) {
             return if (provider is NoodlePosterSource) card else SearchPosters.repairFromDetail(card)
         }

@@ -3,6 +3,7 @@ package com.cloudextensions.russian
 import android.graphics.BitmapFactory
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.app
+import okhttp3.Dispatcher
 import okhttp3.Request
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -49,6 +50,12 @@ internal object NoodlePosters {
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
     private val catalogueHosts = setOf("tyler-brown.com", "hot.tyler-brown.com", "noodlemagazine.com")
 
+    internal val assetClient by lazy {
+        app.baseClient.newBuilder().dispatcher(Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 10
+        }).build()
+    }
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
@@ -65,7 +72,7 @@ internal object NoodlePosters {
                 val request = Request.Builder().url(url).apply {
                     headers.forEach { (name, value) -> header(name, value) }
                 }.build()
-                val usable = Network.read(request, app.baseClient) { response ->
+                val usable = Network.read(request, assetClient) { response ->
                     if (!response.isSuccessful) return@read if (response.code in listOf(404, 410)) false else null
                     val body = response.body?.source() ?: return@read false
                     if (body.request(1_048_577L)) return@read null
@@ -232,7 +239,7 @@ internal object NoodlePosters {
         val quickCheck = fastHome && poster != null && imageSources(poster).size == 1 && saved == null
         val declared = coroutineScope {
             val detail = if (saved == null && !quickCheck) async {
-                RequestLimits.optional(1800) { remember(url, source.posterPage(url)) }
+                RequestLimits.optional(2800) { remember(url, source.posterPage(url)) }
             } else null
             verified(listOfNotNull(poster) + saved?.images.orEmpty(), if (quickCheck) 700 else 900)?.let {
                 detail?.cancel()
@@ -259,9 +266,15 @@ internal object NoodlePosters {
         url: String, declared: Candidates, headers: Map<String, String>, referer: String,
     ): String? = coroutineScope {
         val results = Channel<String?>(2)
-        val track = launch { results.send(RequestLimits.optional(3000) {
+        val track = launch { results.send(RequestLimits.optional(4200) {
             val trackUrl = declared.track ?: return@optional null
-            val text = Network.page(PageRequest(trackUrl), url).wholeText()
+            val request = Request.Builder().url(trackUrl).header("Referer", url)
+                .header("User-Agent", Network.USER_AGENT).build()
+            val text = Network.read(request, assetClient) { response ->
+                if (!response.isSuccessful) return@read null
+                val body = response.body?.source() ?: return@read null
+                if (body.request(1_048_577L)) null else body.readUtf8()
+            } ?: return@optional null
             val frames = StoryboardPosters.frames(text, trackUrl)
             storyboardFrame(url, frames, headers)
         }) }
