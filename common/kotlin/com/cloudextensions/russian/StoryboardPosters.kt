@@ -17,7 +17,7 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 
 internal object StoryboardPosters {
-    private const val MAX_SHEET_BYTES = 524_288L
+    private const val MAX_SHEET_BYTES = 2L * 1024 * 1024
     private const val MAX_CACHED_POSTERS = 192
     private const val VISIBLE_FRAMES = 3
     private val coordinates = Regex("""^xywh=(\d{1,4}),(\d{1,4}),(\d{1,3}),(\d{1,3})$""")
