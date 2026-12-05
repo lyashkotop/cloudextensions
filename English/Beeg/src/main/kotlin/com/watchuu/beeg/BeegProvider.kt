@@ -250,29 +250,30 @@ class BeegProvider : MainAPI() {
         val fromSearch = Regex("""[?&]e=([A-Za-z0-9]+)""").find(data)?.groupValues?.get(1)
         val pending = mutableMapOf<String, ExtractorLink>()
 
-        // 1. We already know the xvideos embed code (search results) — go straight to the player.
-        if (fromSearch != null && playFromEmbedframe(fromSearch, data, pending, callback)) return true
+        // A search result with an XVideos ID can play directly without opening the catalogue.
+        val catalogueCard = data.toHttpUrlOrNull()?.encodedPath?.startsWith("/play/") == true
+        if (!catalogueCard && fromSearch != null && playFromEmbedframe(fromSearch, data, pending, callback)) return true
 
-        // 2. Otherwise look for the embed code on the page itself.
-        val pageHtml = if (fromSearch == null) RequestLimits.optional(5500) { fetchPage(data) } else null
+        val pageHtml = if (catalogueCard || fromSearch == null) {
+            RequestLimits.optional(5500) { detailPage(data) }
+        } else null
+        val original = pageHtml?.let(::originalVideo)
+        suspend fun playPartner(url: String): Boolean = try {
+            RequestLimits.optional(9000) { Playback.confirmedLinks(name, data, url, subtitleCallback, callback) } == true
+        } catch (_: NotImplementedError) {
+            false
+        }
+        if (original != null && playPartner(original)) return true
+
         val encode = fromSearch ?: pageHtml?.let(::findEncode)
         if (encode != null) {
-            if (encode != fromSearch && playFromEmbedframe(encode, data, pending, callback)) return true
+            if ((catalogueCard || encode != fromSearch) && playFromEmbedframe(encode, data, pending, callback)) return true
             if (videoId != null && playFromWrapper(videoId, encode, data, pending, callback)) return true
+            val embedPage = DetailEnrichment.xvideosPage(encode)
+            if (original == null && embedPage != null && playPartner(embedPage)) return true
         }
 
-        // 3. The regular home catalogue can declare a different host in its player.
-        val original = pageHtml?.let(::originalVideo) ?: encode?.let(DetailEnrichment::xvideosPage)
-        if (original != null) {
-            val played = try {
-                RequestLimits.optional(9000) { Playback.confirmedLinks(name, data, original, subtitleCallback, callback) }
-            } catch (_: NotImplementedError) {
-                null
-            }
-            if (played == true) return true
-        }
-
-        // 4. If the page omits its embed code, resolve it through the site's search API.
+        // If the page omits its embed code, resolve it through the site's search API.
         if (videoId != null) {
             val resolved = findEncodeViaSearch(videoId, pageHtml, data)?.takeUnless { it == encode }
             if (resolved != null &&
@@ -288,9 +289,9 @@ class BeegProvider : MainAPI() {
 
         // Expose the site's preview with its own label.
         val preview = videoId?.let { id ->
-            runCatching {
+            RequestLimits.optional(3000) {
                 app.get("$searchApiBase/id/$id/?format=ajax&e=${encode ?: ""}").text
-            }.getOrNull()
+            }
         }?.let { Regex(""""preview_url"\s*:\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
             ?.replace("\\/", "/")
 
@@ -410,9 +411,9 @@ class BeegProvider : MainAPI() {
             .ifBlank { return null }
 
         val q = URLEncoder.encode(words, "UTF-8").replace("+", "%20")
-        val json = runCatching {
+        val json = RequestLimits.optional(3500) {
             app.get("$searchApiBase/search/?format=ajax&k=$q&p=1", headers = mapOf("User-Agent" to ua)).text
-        }.getOrNull() ?: return null
+        } ?: return null
 
         // Items contain nested objects, so read a window after the matching video_id instead.
         val hit = Regex(""""video_id"\s*:\s*"?$videoId"?\s*,""").find(json) ?: return null

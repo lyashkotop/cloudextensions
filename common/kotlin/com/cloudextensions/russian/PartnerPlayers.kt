@@ -1,11 +1,5 @@
-package com.cloudextensions.sites
+package com.cloudextensions.russian
 
-import com.cloudextensions.russian.Network
-import com.cloudextensions.russian.EPornerPlayer
-import com.cloudextensions.russian.PageRequest
-import com.cloudextensions.russian.Playback
-import com.cloudextensions.russian.QualityLinks
-import com.cloudextensions.russian.RequestLimits
 import com.lagradost.cloudstream3.app
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -14,9 +8,36 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import org.jsoup.nodes.Document
 
-/** These HTML players fetch the current video's files from a same-origin JSON endpoint. */
-internal object PlayerConfig {
+/** Extract the current video's published configuration from supported player sites. */
+object PartnerPlayers {
     private val videoPath = Regex("""^/video/(\d+)(?:/|$)""")
+    private val playerVideoPath = Regex("""^/videos?[/\-](\d+)(?:/|$)""")
+    private val pageConstants = Regex("""\bwindow\.constants\s*=\s*""")
+    private val canonicalAbHosts = mapOf(
+        "fupxy.com" to "fuxxx.com",
+        "vid-bp.com" to "blackporn.tube",
+        "vid-xj.com" to "xjav.tube",
+        "videohclips.com" to "hclips.com",
+        "videohdzog.com" to "hdzog.com",
+        "videohotmovs.com" to "hotmovs.tube",
+        "videopornl.com" to "pornl.com",
+        "videotxxx.com" to "txxx.com",
+        "videoupornia.com" to "upornia.com",
+        "videovjav.com" to "vjav.com",
+        "hdzog.tube" to "hdzog.com",
+        "privatehomeclips.com" to "hclips.com",
+        "txxx.me" to "txxx.com",
+        "upornia.tube" to "upornia.com",
+        "vjav.tube" to "vjav.com",
+    )
+    private val abPlayerHosts = canonicalAbHosts.keys + canonicalAbHosts.values +
+        setOf("hotmovs.com", "voyeurhit.com", "vxxx.com")
+    private val galleryPlayerHosts = setOf("eboblack.com", "hardporno.tube")
+    private val ayloCdn = mapOf(
+        "youporn.com" to ".ypncdn.com", "itsrealamateurs.com" to ".ypncdn.com", "stiefmutter.com" to ".ypncdn.com",
+        "redtube.com" to ".rdtcdn.com", "tube8.com" to ".t8cdn.com",
+    )
+    private val defineBabeFiles = Regex("""\bPlayerjs\(\{id:"DF_player"[^{}]*?\bfile:\s*("(?:[^"\\]|\\.)+")""")
     private val settings = Regex("""\bconfigData\s*:\s*\{([^{}]+)\}""")
     private val field = Regex("""\b(vid|aid|domain_id|embed|ref|check_speed)\s*:\s*(\d+|null)(?=\s*(?:,|$))""")
     private val qualityTitles = Regex("""\bquality_titles\s*:\s*\{([^{}]+)\}""")
@@ -41,7 +62,7 @@ internal object PlayerConfig {
 
     private data class Config(val url: HttpUrl, val labels: Map<String, String> = emptyMap())
 
-    private fun desktopDrTuber(page: Document, address: HttpUrl): Config? {
+    private fun desktopPlayer(page: Document, address: HttpUrl): Config? {
         val videoId = videoPath.find(address.encodedPath)?.groupValues?.get(1) ?: return null
         for (script in page.select("script")) {
             val js = script.data()
@@ -101,8 +122,8 @@ internal object PlayerConfig {
             }.distinctBy { it.url }.toList()
     }
 
-    private suspend fun youPornSources(page: Document, address: HttpUrl): List<Playback.Source> {
-        val script = page.selectFirst(":is(#videoWrapper, #player-placeholder) script#tm_pc_player_setup")?.data() ?: return emptyList()
+    private suspend fun ayloSources(page: Document, address: HttpUrl, cdn: String): List<Playback.Source> {
+        val script = page.selectFirst("script#tm_pc_player_setup")?.data() ?: return emptyList()
         val start = mediaDefinitions.find(script)?.range?.last?.plus(1) ?: return emptyList()
         val definitions = try { JSONTokener(script.substring(start)).nextValue() as? JSONArray }
             catch (_: org.json.JSONException) { null } ?: return emptyList()
@@ -111,7 +132,7 @@ internal object PlayerConfig {
                 val item = definitions.optJSONObject(index) ?: return@firstNotNullOfOrNull null
                 address.resolve(item.optString("videoUrl"))?.takeIf {
                     item.optString("format") == format && it.isHttps && it.host == address.host &&
-                        it.encodedPath == "/media/$format/"
+                        it.encodedPath.trimEnd('/') == "/media/$format"
                 }
             } ?: continue
             val files = RequestLimits.optional(4500) {
@@ -123,7 +144,7 @@ internal object PlayerConfig {
                 val height = file.optString("quality").toIntOrNull() ?: return@mapNotNull null
                 val url = file.optString("videoUrl").toHttpUrlOrNull() ?: return@mapNotNull null
                 if (height !in 1..QualityLinks.MAX_HEIGHT || !url.isHttps ||
-                    !url.host.endsWith(".ypncdn.com") || !url.encodedPath.endsWith(suffix, true)) return@mapNotNull null
+                    !url.host.endsWith(cdn) || !url.encodedPath.endsWith(suffix, true)) return@mapNotNull null
                 Playback.Source(url.toString(), "${height}p")
             }.distinctBy { it.url }
             if (sources.isNotEmpty()) return sources
@@ -196,6 +217,53 @@ internal object PlayerConfig {
         }.distinctBy { it.url }
     }
 
+    /** A catalogue mirror can declare the same video on its original publishing domain. */
+    internal fun playbackReferer(page: Document): String {
+        val address = page.baseUri().toHttpUrlOrNull() ?: return page.baseUri()
+        val publisher = canonicalAbHosts[address.host.removePrefix("www.")] ?: return page.baseUri()
+        val id = playerVideoPath.find(address.encodedPath)?.groupValues?.get(1) ?: return page.baseUri()
+        val canonical = page.selectFirst("link[rel=canonical][href]")?.absUrl("href")?.toHttpUrlOrNull()
+            ?: return page.baseUri()
+        return canonical.takeIf {
+            it.isHttps && it.host.removePrefix("www.") == publisher &&
+                playerVideoPath.find(it.encodedPath)?.groupValues?.get(1) == id
+        }?.toString() ?: page.baseUri()
+    }
+
+    private suspend fun abSources(page: Document, address: HttpUrl, referer: String): List<Playback.Source> {
+        val id = playerVideoPath.find(address.encodedPath)?.groupValues?.get(1) ?: page.select("script:not([src])")
+            .asSequence().firstNotNullOfOrNull { script ->
+                val js = script.data()
+                val start = pageConstants.find(js)?.range?.last?.plus(1) ?: return@firstNotNullOfOrNull null
+                val constants = try { JSONTokener(js.substring(start)).nextValue() as? JSONObject }
+                    catch (_: org.json.JSONException) { null }
+                constants?.optJSONObject("query")?.optString("video_id")?.takeIf(digits::matches)
+            } ?: return emptyList()
+        val target = referer.toHttpUrlOrNull()?.takeIf(HttpUrl::isHttps) ?: return emptyList()
+        return EmbeddedPlayers.abFiles("https://${target.host}", id, referer)
+    }
+
+    private fun gallerySources(page: Document, host: String): List<Playback.Source> {
+        val player = page.selectFirst("astro-island[component-url*=/GalleryPlayer.][props]") ?: return emptyList()
+        val props = try { JSONObject(player.attr("props")) } catch (_: org.json.JSONException) { return emptyList() }
+        val gallery = props.optJSONArray("gallery")?.optJSONObject(1) ?: return emptyList()
+        val urls = gallery.optJSONArray("urls")?.optJSONObject(1) ?: return emptyList()
+        val files = urls.optJSONArray("mp4")?.optJSONArray(1) ?: return emptyList()
+        return (0 until files.length()).mapNotNull { index ->
+            val url = files.optJSONArray(index)?.optString(1)?.toHttpUrlOrNull() ?: return@mapNotNull null
+            if (!url.isHttps || !url.host.endsWith(".$host") || !url.encodedPath.endsWith(".mp4")) return@mapNotNull null
+            Playback.Source(url.toString())
+        }.distinctBy { it.url }
+    }
+
+    private fun defineBabeSources(page: Document, address: HttpUrl): List<Playback.Source> {
+        val files = page.select("script:not([src])").asSequence().firstNotNullOfOrNull { script ->
+            val literal = defineBabeFiles.find(script.data())?.groupValues?.get(1) ?: return@firstNotNullOfOrNull null
+            try { JSONTokener(literal).nextValue() as? String } catch (_: org.json.JSONException) { null }
+        } ?: return emptyList()
+        return labeledRedirects(files, address)
+    }
+
     private fun milfFoxSources(page: Document, address: HttpUrl): List<Playback.Source> {
         val fields = page.select("script:not([src])").asSequence()
             .map { it.data() }
@@ -205,7 +273,11 @@ internal object PlayerConfig {
         val files = try {
             quotedString.findAll(fields).joinToString("") { JSONTokener(it.value).nextValue() as? String ?: "" }
         } catch (_: org.json.JSONException) { return emptyList() }
-        return milfFoxFile.findAll(files).mapNotNull { match ->
+        return labeledRedirects(files, address)
+    }
+
+    private fun labeledRedirects(files: String, address: HttpUrl): List<Playback.Source> =
+        milfFoxFile.findAll(files).mapNotNull { match ->
             val label = match.groupValues[1]
             val url = address.resolve(match.groupValues[2]) ?: return@mapNotNull null
             if (url.isHttps && url.host == address.host && url.encodedPath == "/player/get_video.php" &&
@@ -213,20 +285,23 @@ internal object PlayerConfig {
                 Playback.Source(url.toString(), label)
             } else null
         }.distinctBy { it.url }.toList()
-    }
 
-    suspend fun sources(page: Document): List<Playback.Source> {
+    suspend fun sources(page: Document, referer: String = page.baseUri()): List<Playback.Source> {
         val address = page.baseUri().toHttpUrlOrNull() ?: return emptyList()
-        return when (address.host.removePrefix("www.")) {
-            "drtuber.com" -> request(desktopDrTuber(page, address), page.baseUri())
-            "m.drtuber.com", "viptube.com", "m.viptube.com" -> mobileSources(page, address)
+        val host = address.host.removePrefix("www.")
+        return when (host) {
+            in abPlayerHosts -> abSources(page, address, referer)
+            in ayloCdn -> ayloSources(page, address, ayloCdn.getValue(host))
+            in galleryPlayerHosts -> gallerySources(page, host)
+            "drtuber.com", "nuvid.com" -> request(desktopPlayer(page, address), page.baseUri())
+            "m.drtuber.com", "m.nuvid.com", "viptube.com", "m.viptube.com" -> mobileSources(page, address)
             "eporner.com" -> EPornerPlayer.sources(page)
-            "youporn.com", "itsrealamateurs.com", "stiefmutter.com" -> youPornSources(page, address)
             "rainblow.xxx", "thepornstar.com", "faptor.com", "trashreality.com", "fapnow.xxx", "lesbianbliss.com" -> fluidSources(page)
             "fetishpapa.com", "pornoxo.com" -> cdnPlayerSources(page, address.host.removePrefix("www."))
             "xfeed.com" -> xfeedSources(page)
             "around.xxx" -> aroundSources(page)
             "milffox.com" -> milfFoxSources(page, address)
+            "definebabe.com" -> defineBabeSources(page, address)
             else -> emptyList()
         }
     }

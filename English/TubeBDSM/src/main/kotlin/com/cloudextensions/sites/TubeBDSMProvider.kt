@@ -85,7 +85,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   if (document.attr("data-partner-video-unavailable") == "true") {
    throw ErrorLoadingException("Видео удалено или недоступно")
   }
-  if (PlayerConfig.requiresPaidAccess(document)) {
+  if (PartnerPlayers.requiresPaidAccess(document)) {
    throw ErrorLoadingException("FapHouse ограничил доступ к полной версии видео")
   }
  }
@@ -144,7 +144,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
    callback(link);emitted.incrementAndGet()
    }}}catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
   if(emitted.get()>0)return true
-  return Playback.linksFromPage(name, mainUrl, request.url, document, PlayerConfig.sources(document), subtitleCallback, callback)
+  return Playback.linksFromPage(name, mainUrl, request.url, document, PartnerPlayers.sources(document), subtitleCallback, callback)
  }
  private fun pawgStream(page: Document): String? =
   page.select("#video .video-player-container video[src], #video .video-player-container video source[src]")

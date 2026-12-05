@@ -41,7 +41,7 @@ object Playback {
         if (!address.isHttps) return false
         return when (address.host) {
             "s.cdn3x.com" -> address.encodedPath == "/get-playlist"
-            "www.milffox.com" -> address.encodedPath == "/player/get_video.php"
+            "www.milffox.com", "www.definebabe.com" -> address.encodedPath == "/player/get_video.php"
             else -> false
         }
     }
@@ -208,6 +208,14 @@ object Playback {
         }
         suspend fun resolve(document:Document,referer:String): Int? {
             val headers = Network.headers(referer)
+            if (requireConfirmed) {
+                if (PartnerPlayers.requiresPaidAccess(document)) {
+                    throw ErrorLoadingException("Сервер ограничил доступ к полной версии видео")
+                }
+                val publisher = PartnerPlayers.playbackReferer(document)
+                verifySources(PartnerPlayers.sources(document, publisher), publisher, Network.headers(publisher))
+                if (emitted.isNotEmpty()) return null
+            }
             val statuses = verifySources(sources(document), referer, headers)
             verifySources(EmbeddedPlayers.abSources(document), referer, headers)
             // Pornhub declares an MP4 catalogue URL in mediaDefinitions, not a video file.

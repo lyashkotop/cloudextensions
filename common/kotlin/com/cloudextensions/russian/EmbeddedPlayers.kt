@@ -67,13 +67,17 @@ object EmbeddedPlayers {
     suspend fun abSources(page:Document):List<Playback.Source> {
         val id=abId(page) ?: return emptyList()
         val origin = abOrigin(page) ?: return emptyList()
+        return abFiles(origin, id, page.baseUri())
+    }
+
+    internal suspend fun abFiles(origin: String, id: String, referer: String): List<Playback.Source> {
         val endpoint="$origin/api/videofile.php?video_id=$id&lifetime=8640000"
-        val raw = RequestLimits.optional(5000) { Network.page(PageRequest(endpoint),page.baseUri()).wholeText() } ?: return emptyList()
+        val raw = RequestLimits.optional(5000) { Network.page(PageRequest(endpoint), referer).wholeText() } ?: return emptyList()
         val files=try{JSONArray(raw)}catch(_:Exception){return emptyList()}
         return (0 until files.length()).mapNotNull { i ->
             val file=files.optJSONObject(i) ?: return@mapNotNull null
             if(file.optString("format")=="_tr.mp4")return@mapNotNull null
-            val url=absolute(page.baseUri(),decodeAb(file.optString("video_url"))) ?: return@mapNotNull null
+            val url=absolute(referer,decodeAb(file.optString("video_url"))) ?: return@mapNotNull null
             // Format names do not establish an exact numeric resolution.
             Playback.Source(url)
         }
