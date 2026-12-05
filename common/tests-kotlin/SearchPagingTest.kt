@@ -113,6 +113,7 @@ private class SlowTranslationCatalogue(private val poster: String, override val 
 }
 
 internal fun testSearchPaging() {
+    testLiteralCatalogueFallback()
     val poster = File.createTempFile("search-poster", ".png")
     try {
         poster.writeBytes(java.util.Base64.getDecoder().decode(
@@ -439,4 +440,23 @@ internal fun testHomeCategoriesAndFirstPage() = runBlocking {
     check(api.getMainPage(1, MainPageRequest("Latest", "/", true))!!.items.isEmpty())
     val continuation = api.getMainPage(2, request)!!
     check(!continuation.hasNext && continuation.items.single().list.all { "/2/" in it.url })
+}
+
+private fun testLiteralCatalogueFallback() {
+    val host = "https://ebalko.1bigboss.top"
+    val spec = SiteSpec("Ebalka", "Ebalka", host, ".card_video", "a[href]", ".card__title", emptyList(),
+        searchContainer = "#list_videos_videos_list_search_result")
+    val listing = org.jsoup.Jsoup.parse("""
+        <article class="card_video"><a href="/videos/71/fixture/">
+        <img data-src="/covers/71.jpg"><span class="card__title">Всё готово</span></a></article>
+        <article class="card_video"><a href="/videos/72/fixture/">
+        <img src="/covers/72.jpg"><span class="card__title">Другой ролик</span></a></article>
+        <a rel="next" href="/latest-videos/2/">Next</a>
+    """.trimIndent(), "$host/latest-videos/")
+    val request = PageRequest("$host/search/?q=fixture")
+    val result = checkNotNull(SearchListingEvidence.literalCatalogueResult(listing, spec, request.url, "Всё,"))
+    val card = Metadata.searchCards(result, spec, request).single()
+    check(card.url == "$host/videos/71/fixture/" && card.poster == "$host/covers/71.jpg")
+    check(Pagination.next(result, request) == null)
+    check(SearchListingEvidence.literalCatalogueResult(listing, spec, request.url, "qxzv947pkn") == null)
 }

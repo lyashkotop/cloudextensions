@@ -13,6 +13,32 @@ object SearchListingEvidence {
             grid.closest(".related, .recommendations, .trending, .popular, .suggestions, #feed, #related, #trending, #popular, aside") == null
         }.singleOrNull()
 
+    fun literalCatalogueResult(document: Document, spec: SiteSpec, searchUrl: String, term: String): Document? {
+        val listing = document.select(spec.cards)
+        if (listing.isEmpty()) return null
+        val result = Document.createShell(searchUrl)
+        val grid = result.body().appendElement("div").attr("id", spec.searchContainer.removePrefix("#"))
+        val query = term.replace('ё', 'е', ignoreCase = true)
+        val attributes = listOf("href", "src", "data-src", "data-original", "data-lazy-src", "data-thumb")
+        val mediaSelector = attributes.joinToString(", ") { "[$it]" }
+        for (card in listing) {
+            val title = card.selectFirst(spec.titleSelector)?.text().orEmpty().replace('ё', 'е', ignoreCase = true)
+            if (!matchesTitle(title, query)) continue
+            // Preserve the actual mirror for relative video and image addresses.
+            val clone = card.clone()
+            for (element in clone.select(mediaSelector)) {
+                for (attribute in attributes) {
+                    if (element.hasAttr(attribute)) {
+                        element.absUrl(attribute).takeIf(String::isNotBlank)?.let { element.attr(attribute, it) }
+                    }
+                }
+            }
+            grid.appendChild(clone)
+        }
+        // An empty catalogue sample cannot establish that the actual search has no matches.
+        return result.takeIf { grid.selectFirst(spec.cards) != null }
+    }
+
     fun matchesBdsmListing(title: String, url: String, matches: (String) -> Boolean): Boolean =
         matches(title) || Metadata.cardTags(url).any(matches)
 

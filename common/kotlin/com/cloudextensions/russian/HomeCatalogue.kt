@@ -14,7 +14,7 @@ internal object HomeCatalogue {
     private val openingRow = mapOf(
         "BoundHub" to "Amateur Bondage", "DarknessPorn" to "Amateur BDSM", "EPorner" to "Amateur",
         "HcBDSMX" to "Homemade", "HeavyR" to "Lesbian", "HurtSex" to "Vintage",
-        "Huyamba" to "Ретро порно фильмы", "PornoMoloko" to "Домашнее", "PornoRussia" to "Фетиш",
+        "Huyamba" to "Ретро порно фильмы", "PornoMoloko" to "Домашнее", "PornoRussia" to "Домашнее",
         "Perdol" to "Домашнее 623", "PornVideos" to "Anal", "RoughXXXTube" to "БДСМ",
         "SickJunk" to "BDSM", "Strip2" to "Месяц", "ThisVid" to "Amateur", "TubeSafari" to "Latex",
         "TubeBDSM" to "Amateur", "Vpoisk" to "Лесбиянки", "XHamster" to "Новинки", "Xnxx" to "Amateur",

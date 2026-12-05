@@ -134,7 +134,27 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         }
         val second = fallback.await()
         second?.takeIf(::hasSearchCards) ?: first ?: second
+            ?: searchPublicCatalogue(request, url, host)
             ?: throw ErrorLoadingException("Ebalka: зеркала не вернули страницу поиска.")
+    }
+
+    private suspend fun searchPublicCatalogue(request: PageRequest, url: HttpUrl, host: String): Document? {
+        // A public listing can provide literal title matches when the site's search endpoint is unavailable.
+        // Its own page links are catalogue cursors and cannot be returned as search pagination.
+        if (url.queryParameterNames != setOf("q")) return null
+        val term = url.queryParameter("q") ?: return null
+        val latest = url.newBuilder().host(host).encodedPath(LATEST_PATH).query(null).build()
+        val document = RequestLimits.optional(3_600) {
+            cataloguePage(request.copy(url = latest.toString()), latest)
+        } ?: return null
+        SearchListingEvidence.literalCatalogueResult(document, spec, url.toString(), term)?.let { return it }
+        val next = document.selectFirst("a.pagination__item.next[href]")?.absUrl("href")?.toHttpUrlOrNull()
+            ?.takeIf { it.host == latest.host && it.encodedPath == "${LATEST_PATH}2/" && it.query == null }
+            ?: return null
+        val second = RequestLimits.optional(1_600) {
+            cataloguePage(request.copy(url = next.toString()), next)
+        } ?: return null
+        return SearchListingEvidence.literalCatalogueResult(second, spec, url.toString(), term)
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {

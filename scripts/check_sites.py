@@ -15,7 +15,7 @@ from kotlin_build import LIBRARIES, compile_sources
 
 RUNTIME = ROOT / 'common/tools/probe-toolchain.json'
 FOCUSED = {
-    'DarknessPorn', 'EPorner', 'HurtSex', 'NoodleMagazine', 'Strip2',
+    'DarknessPorn', 'Ebalka', 'EPorner', 'HurtSex', 'NoodleMagazine', 'PornoRussia', 'Strip2',
     'ThisVid', 'TubeBDSM', 'TubeSafari',
 }
 QUERIES = {'en': 'woman', 'ru': 'женщина', 'ja': 'カップル'}

@@ -87,7 +87,7 @@ class PornoRussiaProvider : RussianProvider(
 
     private fun isVideo(document: Document, requested: HttpUrl): Boolean {
         val actual = document.baseUri().toHttpUrlOrNull() ?: return false
-        if (actual.host != requested.host || document.selectFirst(".video-container #player") == null) return false
+        if (actual.host.removePrefix("www.") != requested.host.removePrefix("www.") || document.selectFirst(".video-container #player") == null) return false
         if (canonicalVideoPath.matches(actual.encodedPath)) {
             // The public mov route now redirects to a same-site canonical video page.
             return requested.encodedPath == "/video.php" || actual.encodedPath == requested.encodedPath
@@ -97,7 +97,7 @@ class PornoRussiaProvider : RussianProvider(
     }
 
     private fun nextCatalogueUrl(url: String): HttpUrl? =
-        url.toHttpUrlOrNull()?.takeIf { it.host == mainUrl.toHttpUrl().host && pagePath.matches(it.encodedPath) }
+        url.toHttpUrlOrNull()?.takeIf { it.host.removePrefix("www.") == mainUrl.toHttpUrl().host.removePrefix("www.") && pagePath.matches(it.encodedPath) }
 
     private suspend fun searchCatalogue(request: PageRequest, address: HttpUrl, term: String): Document = coroutineScope {
         val words = word.findAll(normalize(term)).map { it.value }.toList()
@@ -118,7 +118,7 @@ class PornoRussiaProvider : RussianProvider(
                     val document = RequestLimits.optional(budget) {
                         Network.cataloguePage(request.copy(url = url.toString(), allowNotFound = true), mainUrl)
                     }
-                    replies.send(path to document)
+                    replies.send(path to document?.takeIf { validCatalogue(it, url) })
                 }
             }
             val received = mutableSetOf<String>()
@@ -134,8 +134,16 @@ class PornoRussiaProvider : RussianProvider(
                     val title = card.selectFirst(spec.titleSelector)?.text().orEmpty()
                     val url = card.absUrl("href")
                     if (url.isNotEmpty() && words.all(normalize(title)::contains) &&
-                        ContentPolicy.accepts(title) && matchedUrls.add(url)) {
-                        response.body().appendChild(card.clone())
+                        ContentPolicy.accepts(title, source = spec.id) && matchedUrls.add(url)) {
+                        val clone = card.clone().attr("href", url)
+                        clone.select("img[src], img[data-src], img[data-original]").forEach { image ->
+                            for (attribute in listOf("src", "data-src", "data-original")) {
+                                if (image.hasAttr(attribute)) {
+                                    image.absUrl(attribute).takeIf(String::isNotBlank)?.let { image.attr(attribute, it) }
+                                }
+                            }
+                        }
+                        response.body().appendChild(clone)
                     }
                 }
                 val stem = categoryStem(path)
@@ -166,10 +174,20 @@ class PornoRussiaProvider : RussianProvider(
                     .attr("href", searchCursor(term, next).toString())
                 break
             }
+            paths = (paths + retries).distinct()
+            retries.clear()
             if (paths.isEmpty()) break
         }
         if (!reachable) throw ErrorLoadingException("Порно Россия ТВ: каталог не ответил")
         response
+    }
+
+    internal fun validCatalogue(document: Document, requested: HttpUrl): Boolean {
+        val actual = document.baseUri().toHttpUrlOrNull() ?: return false
+        return actual.host.removePrefix("www.") == requested.host.removePrefix("www.") &&
+            actual.encodedPath == requested.encodedPath &&
+            document.attr("data-response-code").toIntOrNull()?.let { it in 200..299 } != false &&
+            document.selectFirst(spec.cards) != null
     }
 
     private fun categoryStem(path: String): String? {
@@ -200,10 +218,12 @@ class PornoRussiaProvider : RussianProvider(
     override suspend fun reviewMetadata(document: Document, detail: VideoDetail): VideoDetail {
         val declared = playerScripts(document).mapNotNull { parse(playerFile, it) }
         if (declared.isNotEmpty() && declared.all(::serverUnavailable)) {
-            throw ErrorLoadingException("Видео удалено или недоступно")
+            throw ErrorLoadingException("Порно Россия ТВ: сайт сообщает о сбое видеосервера")
         }
         return detail
     }
+
+    override suspend fun reviewHomeMetadata(document: Document, detail: VideoDetail): VideoDetail = detail
 
     override suspend fun loadLinks(
         data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit,
