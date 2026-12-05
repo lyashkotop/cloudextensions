@@ -34,7 +34,7 @@ internal object SearchPosters {
         preserveOrder: Boolean = false,
         visible: Int = VISIBLE,
         repairCount: Int = visible,
-        validator: (suspend (String, Map<String, String>) -> Boolean?)? = null,
+        validator: (suspend (SearchResponse, String, Map<String, String>) -> Boolean?)? = null,
     ): List<SearchResponse> {
         val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
@@ -97,12 +97,12 @@ internal object SearchPosters {
 
     private suspend fun verify(
         card: SearchResponse, decode: Boolean = true,
-        validator: (suspend (String, Map<String, String>) -> Boolean?)? = null,
+        validator: (suspend (SearchResponse, String, Map<String, String>) -> Boolean?)? = null,
     ): Boolean {
         val url = card.posterUrl?.takeIf(String::isNotBlank) ?: return false
         val headers = card.posterHeaders.orEmpty()
         if (url.startsWith("file:")) return runCatching { File(URI(url)).isFile }.getOrDefault(false)
-        if (validator != null) return validator(url, headers) == true
+        if (validator != null) return validator(card, url, headers) == true
         if (Metadata.imageUrl(card.url, url) == null || PosterRequests.knownUnavailable(url, headers)) return false
         if (decode && withTimeoutOrNull(DECODE_BUDGET_MS) { ImagePrefetch.await(url, headers) } == true) return true
         return PosterRequests.available(url, headers, 450L)

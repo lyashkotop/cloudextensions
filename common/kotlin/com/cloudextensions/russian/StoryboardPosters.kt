@@ -60,6 +60,8 @@ internal object StoryboardPosters {
         return File(File(cache, "cloudextensions-storyboards"), "$key.jpg")
     }
 
+    fun saveCover(video: String, bitmap: Bitmap): String? = destination(video)?.let { saveBitmap(it, bitmap) }
+
     private fun saveBitmap(destination: File, bitmap: Bitmap): String? {
         val folder = destination.parentFile ?: return null
         if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return null

@@ -264,10 +264,8 @@ class ReliableProvider(
         if (item !is MovieSearchResponse || (source !is NoodlePosterSource && providerId != "Strip2")) return item
         val headers = item.posterHeaders.orEmpty()
         val original = item.posterUrl
-        val image = cachedPoster(PosterKey(videoKey(item.url), original, headers))
-            ?: (if (source is NoodlePosterSource &&
-                (original.isNullOrBlank() || !PosterRequests.confirmed(original, headers)))
-                StoryboardPosters.cached(item.url) else null)
+        val image = (if (source is NoodlePosterSource) StoryboardPosters.cached(item.url) else null)
+            ?: cachedPoster(PosterKey(videoKey(item.url), original, headers))
             ?: (if (source is NoodlePosterSource) NoodlePosters.listingImage(original)?.takeUnless { it == original } else null)
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
@@ -996,10 +994,11 @@ class ReliableProvider(
                         coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null,
                         preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
                         repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
-                        validator = if (preferRussianSearch) { url, headers -> NoodlePosters.usableImage(url, headers) } else null)
+                        validator = if (preferRussianSearch) { card, url, headers -> NoodlePosters.usableImage(url, headers, video = card.url) } else null)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
-                prefetchCards(visible)
-                return@pageOutput newSearchResponseList(visible, saved.hasNext)
+                val rendered = if (preferRussianSearch) visible.map(::cachedSearchPoster) else visible
+                prefetchCards(rendered)
+                return@pageOutput newSearchResponseList(rendered, saved.hasNext)
             }
             // CloudStream normally calls consecutive pages. Independently requested pages retain
             // the provider's existing numeric cursor behavior.
@@ -1224,9 +1223,10 @@ class ReliableProvider(
                 withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
                 preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
                 repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
-                validator = if (preferRussianSearch) { url, headers -> NoodlePosters.usableImage(url, headers) } else null,
+                validator = if (preferRussianSearch) { card, url, headers -> NoodlePosters.usableImage(url, headers, video = card.url) } else null,
             )
                 else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
+            val rendered = if (preferRussianSearch) prepared.map(::cachedSearchPoster) else prepared
             firstPhotos?.cancel()
             if (providerId == "NoodleMagazine") {
                 val upcoming = if (page == 1) prepared.drop(SEARCH_POSTER_COUNT) else prepared
@@ -1235,7 +1235,7 @@ class ReliableProvider(
                     .filterNot(SearchPosters::confirmed).forEach(::queueHomePoster)
             }
             ImagePrefetch.warm(related)
-            val response = newSearchResponseList(distinctListings((prepared + related).filter { isListable(it.url) }), pending != null || canFetch)
+            val response = newSearchResponseList(distinctListings((rendered + related).filter { isListable(it.url) }), pending != null || canFetch)
             if (providerId in recommendFromSearch && prepared.size > 1) {
                 synchronized(searchRecommendations) {
                     for (card in prepared) searchRecommendations[CardKey(card.url, cacheKey.filtered)] = prepared
@@ -1424,9 +1424,10 @@ class ReliableProvider(
             val headers = Network.imageHeaders(result.posterUrl, url) + result.posterHeaders.orEmpty()
             val provider = source as? PosterSource
             val existing = result.posterUrl
+            val local = if (provider is NoodlePosterSource) StoryboardPosters.cached(url) else null
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
-            val poster = if (provider == null || ready) existing else {
+            val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {
                 val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
