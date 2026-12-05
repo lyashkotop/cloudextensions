@@ -45,6 +45,7 @@ private val higherReviewConcurrency = setOf(
 private const val SEARCH_PAGE_SIZE = 20
 private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
+private const val NOODLE_SEARCH_POSTER_COUNT = 24
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -130,9 +131,14 @@ class ReliableProvider(
         title: String = Metadata.title(card.url, listOf(card.name), language = titleLanguage),
     ): SearchResponse {
         if (card !is MovieSearchResponse) return card
-        val headers = if (image?.startsWith("file:") == true) emptyMap()
-        else Network.imageHeaders(image, mainUrl.trimEnd('/') + "/") + card.posterHeaders.orEmpty()
-        return card.copy(name = title, posterUrl = image, posterHeaders = headers)
+        val listingImage = if (source is NoodlePosterSource) NoodlePosters.listingImage(image) else image
+        val headers = when {
+            listingImage?.startsWith("file:") == true -> emptyMap()
+            listingImage != null && listingImage != image ->
+                resolvedPosterHeaders(listingImage, card.url, card.posterHeaders.orEmpty())
+            else -> Network.imageHeaders(listingImage, mainUrl.trimEnd('/') + "/") + card.posterHeaders.orEmpty()
+        }
+        return card.copy(name = title, posterUrl = listingImage, posterHeaders = headers)
     }
 
     private suspend fun expandTitle(card: SearchResponse, deadline: Long): String? = titlePermits.withPermit {
@@ -262,6 +268,7 @@ class ReliableProvider(
             ?: (if (source is NoodlePosterSource &&
                 (original.isNullOrBlank() || !PosterRequests.confirmed(original, headers)))
                 StoryboardPosters.cached(item.url) else null)
+            ?: (if (source is NoodlePosterSource) NoodlePosters.listingImage(original)?.takeUnless { it == original } else null)
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
@@ -984,11 +991,11 @@ class ReliableProvider(
                     isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url))
                 }).map(::cachedSearchPoster)
                 val needsPosterCheck = fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }
-                val visible = if (page == 1 && (fresh.size != saved.items.size || needsPosterCheck)) {
+                val visible = if ((page == 1 || preferRussianSearch) && (fresh.size != saved.items.size || needsPosterCheck)) {
                     SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, ::queueHomePoster,
                         coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null,
                         preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
-                        repairCount = if (preferRussianSearch) 6 else SEARCH_POSTER_COUNT)
+                        repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
                 return@pageOutput newSearchResponseList(visible, saved.hasNext)
@@ -1212,10 +1219,10 @@ class ReliableProvider(
             val coverDeadline = if (noodleCoverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
             val withCachedPosters = distinctListings(cards).map(::cachedSearchPoster)
-            val prepared = if (page == 1) SearchPosters.prepare(
+            val prepared = if (page == 1 || preferRussianSearch) SearchPosters.prepare(
                 withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
                 preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
-                repairCount = if (preferRussianSearch) 6 else SEARCH_POSTER_COUNT,
+                repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
             )
                 else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()

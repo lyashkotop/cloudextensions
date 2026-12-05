@@ -37,9 +37,12 @@ internal object StoryboardPosters {
             val url = Metadata.imageUrl(base, line.trim().takeIf { "#xywh=" in it }) ?: return@mapNotNull null
             val (x, y, width, height) = coordinates.matchEntire(url.substringAfterLast('#'))
                 ?.groupValues?.drop(1)?.map(String::toInt) ?: return@mapNotNull null
-            if (width < 100 || height < 75) return@mapNotNull null
+            if (width < 96 || height < 72) return@mapNotNull null
             Frame(url.substringBeforeLast('#'), x, y, width, height)
-        }.distinctBy { it.sheet }.take(120).toList()
+        }.take(3_000).groupBy { it.sheet }.values.take(120).map { frames ->
+            // The first frame can be a black intro even when the same sheet has usable frames.
+            frames[minOf(2, frames.lastIndex)]
+        }
         if (sheets.size <= 6) return sheets
         return listOf(0, 1, sheets.size / 2, 2, sheets.size / 4, sheets.size * 3 / 4)
             .distinct().map(sheets::get)

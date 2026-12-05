@@ -38,6 +38,7 @@ interface NoodlePosterSource : PosterSource {
 internal object NoodlePosters {
     data class Candidates(val images: List<String>, val track: String?, val videos: List<String> = emptyList())
     private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Candidates>>(256))
+    private val wrappedListingImages = Collections.synchronizedMap(BoundedMap<String, String>(512))
     // The image proxy includes the upstream image host and path in the preview URL.
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
     private val previewPattern = Regex("""(?i)(?:^|[/_ .-])(?:preview|trailer|ads?|preroll)(?:[/_ .-]|$)""")
@@ -52,11 +53,16 @@ internal object NoodlePosters {
         return Metadata.imageUrl(poster, "https://$host$path$query")
     }
 
+    fun listingImage(image: String?): String? {
+        if (image == null || originalImage(image) == null) return image
+        return imageSources(image).first().also { preferred -> wrappedListingImages[preferred] = image }
+    }
+
     private fun imageSources(image: String): List<String> {
         val original = originalImage(image) ?: image
         val mirror = original.toHttpUrlOrNull()?.takeIf { legacyVkHost.matches(it.host) }
             ?.let { it.newBuilder().host(it.host.removeSuffix(".userapi.com") + ".vkuserphoto.ru").build().toString() }
-        return listOfNotNull(mirror, original, image).distinct()
+        return listOfNotNull(mirror, original, image, wrappedListingImages[image]).distinct()
     }
 
     private suspend fun storyboardFrame(
@@ -206,7 +212,7 @@ internal object NoodlePosters {
         url: String, declared: Candidates, headers: Map<String, String>, referer: String,
     ): String? = coroutineScope {
         val results = Channel<String?>(2)
-        val track = launch { results.send(RequestLimits.optional(1700) {
+        val track = launch { results.send(RequestLimits.optional(3000) {
             val trackUrl = declared.track ?: return@optional null
             val text = Network.page(PageRequest(trackUrl), url).wholeText()
             val frames = StoryboardPosters.frames(text, trackUrl)
