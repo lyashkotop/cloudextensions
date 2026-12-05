@@ -169,6 +169,8 @@ class BeegProvider : MainAPI() {
         tagSelector = ".lst_tag a.play-tag",
     )
     private val declaredPlayer = Regex("""\bvideo_embed\s*=\s*""")
+    private val beegVideoPath = Regex("""^/-0([0-9]{1,15})/?$""")
+    private val beegStreamPath = Regex("""^key=[^\s?#]+\.m3u8$""")
 
     private fun originalVideo(page: String): String? {
         val assignment = declaredPlayer.find(page) ?: return null
@@ -263,7 +265,7 @@ class BeegProvider : MainAPI() {
         } catch (_: NotImplementedError) {
             false
         }
-        if (original != null && playPartner(original)) return true
+        if (original != null && (playFromBeegVideo(original, callback) || playPartner(original))) return true
 
         val encode = fromSearch ?: pageHtml?.let(::findEncode)
         if (encode != null) {
@@ -305,6 +307,27 @@ class BeegProvider : MainAPI() {
             return true
         }
         return false
+    }
+
+    private suspend fun playFromBeegVideo(player: String, callback: (ExtractorLink) -> Unit): Boolean {
+        val address = player.toHttpUrlOrNull() ?: return false
+        if (!address.isHttps || address.host !in setOf("beeg.link", "beeg.com")) return false
+        val id = beegVideoPath.matchEntire(address.encodedPath)?.groupValues?.get(1) ?: return false
+        val publisher = "https://beeg.com"
+        val referer = publisher + address.encodedPath
+        val path = RequestLimits.optional(4500) {
+            app.get("https://store.externulls.com/video/play_url/$id",
+                headers = mapOf("Origin" to publisher), referer = referer).okhttpResponse.use { response ->
+                if (response.isSuccessful) response.body?.string()?.trim() else null
+            }
+        }?.takeIf(beegStreamPath::matches) ?: return false
+        // The public player supplies the signed path. Keep it unchanged.
+        val link = newExtractorLink(name, name, "https://video.beeg.com/$path", ExtractorLinkType.M3U8) {
+            this.referer = referer
+        }
+        if (Playback.checkDirectLink(link) != true) return false
+        callback(link)
+        return true
     }
 
     /** https://www.xvideos.com/embedframe/<encode> — the real player page. */
