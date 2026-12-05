@@ -137,14 +137,45 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
    })
    return true
   }
-  val target=native(document.baseUri())
-  val emitted=java.util.concurrent.atomic.AtomicInteger()
-  if(target!=null)try{withTimeoutOrNull(12000){target.loadLinks(document.baseUri(),isCasting,subtitleCallback){link->
-   target.getVideoInterceptor(link)?.let{interceptors[link.url]=it}
-   callback(link);emitted.incrementAndGet()
-   }}}catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
-  if(emitted.get()>0)return true
-  return Playback.linksFromPage(name, mainUrl, request.url, document, PartnerPlayers.sources(document), subtitleCallback, callback)
+  val target = native(document.baseUri())
+  if (target != null) {
+   val links = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
+   try {
+    withTimeoutOrNull(12_000) {
+     target.loadLinks(document.baseUri(), isCasting, subtitleCallback, links::add)
+    }
+   } catch (e: CancellationException) {
+    throw e
+   } catch (_: Exception) {
+   } catch (_: LinkageError) {
+   }
+   val playable = coroutineScope {
+    links.distinctBy { it.url }.map { link ->
+     async {
+      val interceptor = try {
+       target.getVideoInterceptor(link)
+      } catch (e: CancellationException) {
+       throw e
+      } catch (_: Exception) {
+       null
+      } catch (_: LinkageError) {
+       null
+      }
+      if (interceptor != null) {
+       interceptors[link.url] = interceptor
+       link
+      } else {
+       link.takeIf { Playback.checkDirectLink(it) != false }
+      }
+     }
+    }.awaitAll().filterNotNull()
+   }
+   if (playable.isNotEmpty()) {
+    playable.forEach(callback)
+    return true
+   }
+  }
+  return Playback.confirmedLinks(name, mainUrl, request.url, subtitleCallback, callback, page = document)
  }
  private fun pawgStream(page: Document): String? =
   page.select("#video .video-player-container video[src], #video .video-player-container video source[src]")

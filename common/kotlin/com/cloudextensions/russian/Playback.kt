@@ -126,7 +126,30 @@ object Playback {
         name: String, origin: String, pageUrl: String, subtitles: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit, staticPlayerHost: String
     ): Boolean = resolveLinks(name, origin, pageUrl, subtitles, callback, false, staticPlayerHost)
-    suspend fun confirmedLinks(name:String,origin:String,pageUrl:String,subtitles:(SubtitleFile)->Unit,callback:(ExtractorLink)->Unit):Boolean = resolveLinks(name,origin,pageUrl,subtitles,callback,true)
+    suspend fun confirmedLinks(
+        name: String, origin: String, pageUrl: String, subtitles: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit, page: Document? = null,
+    ): Boolean = resolveLinks(name, origin, pageUrl, subtitles, callback, true, loadedPage = page)
+
+    private data class PlayerFrame(val url: String, val preferred: Boolean)
+
+    private fun playerFrames(page: Document, preferPlayer: Boolean): List<PlayerFrame> {
+        val embedded = absolute(page.baseUri(), Metadata.ownVideo(page)?.optString("embedUrl"))
+        val excluded = if (preferPlayer) ".ad,.ads,.advertisement,.join-iframe,.related,.related-videos"
+            else ".ad,.ads,.advertisement"
+        val frames = page.select("iframe[src],iframe[data-src]")
+            .filter { it.closest(excluded) == null }
+            .mapNotNull { frame ->
+                val url = absolute(page.baseUri(), frame.attr("data-src").ifBlank { frame.attr("src") })
+                    ?: return@mapNotNull null
+                val path = url.toHttpUrlOrNull()?.encodedPath.orEmpty()
+                val player = frame.hasAttr("allowfullscreen") || frame.id().contains("player", ignoreCase = true) ||
+                    path.startsWith("/embed") || path.startsWith("/player")
+                PlayerFrame(url, player)
+            } + listOfNotNull(embedded?.let { PlayerFrame(it, true) })
+        val candidates = if (preferPlayer) frames.filter { it.preferred }.ifEmpty { frames } else frames
+        return candidates.distinctBy { it.url }
+    }
 
     /** Check identified static players before offering their catalogue cards. */
     suspend fun rejectMissingStaticMedia(
@@ -244,20 +267,37 @@ object Playback {
         }
         resolve(page,page.baseUri())
         if(emitted.isNotEmpty())return true
-        // Let CloudStream's maintained extractors handle embedded hosts first.
         var missingStaticFile: Int? = null
         var unresolvedFrame = false
-        val players = page.select("iframe[src],iframe[data-src]")
-            .filter { it.closest(".ad,.ads,.advertisement") == null }
-            .map { it.attr("data-src").ifBlank { it.attr("src") } } +
-            listOfNotNull(Metadata.ownVideo(page)?.optString("embedUrl"))
-        for (url in players.mapNotNull { absolute(page.baseUri(), it) }.distinct()) {
+        var preferredPlayer: String? = null
+        val players = playerFrames(page, preferPlayer = requireConfirmed)
+        suspend fun tryExtractor(url: String, referrer: String) {
+            val candidates = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+            try {
+                loadExtractor(url, referrer, subtitles) { link ->
+                    if (requireConfirmed) candidates += link else accept(link)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } catch (_: LinkageError) {
+            }
+            if (requireConfirmed) coroutineScope {
+                candidates.filter { playable(it.url) }.distinctBy { it.url }.map { link ->
+                    async { link to probeLimit.withPermit { checkDirectLink(link) } }
+                }.awaitAll().forEach { (link, confirmed) ->
+                    if (confirmed == true) accept(link)
+                }
+            }
+        }
+        for ((url, preferred) in players) {
             if(url==pageUrl||advertisement.containsMatchIn(url)||java.net.URI(url).host.orEmpty().contains("googletagmanager"))continue
             // An iframe may be an HTML player even when its path ends in .mp4.
             // Resolve that declared page before falling back to an Android WebView.
             var finalUrl=url
             try {
-                val child=RequestLimits.optional(6500){Network.page(PageRequest(url),pageUrl)}
+                val referer = if (requireConfirmed) page.baseUri() else pageUrl
+                val child=RequestLimits.optional(6500){Network.page(PageRequest(url),referer)}
                 if(child!=null){
                     finalUrl = child.baseUri()
                     val missingFile = resolve(child, finalUrl)
@@ -272,16 +312,19 @@ object Playback {
                         if(source!=null){finalUrl=source.baseUri();resolve(source,finalUrl)}
                     }
                 }
-                if(emitted.isNotEmpty())continue
+                if (emitted.isNotEmpty()) {
+                    if (requireConfirmed) return true
+                    continue
+                }
             }catch(e:CancellationException){throw e}catch(_:Exception){}
             unresolvedFrame = true
-            playerUrl=finalUrl
-            try { loadExtractor(finalUrl,pageUrl,subtitles,::accept) }
-            catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
+            if (preferred && preferredPlayer == null) preferredPlayer = finalUrl
+            if (!requireConfirmed) playerUrl = finalUrl
+            tryExtractor(finalUrl, if (requireConfirmed) page.baseUri() else pageUrl)
+            if (requireConfirmed && emitted.isNotEmpty()) return true
         }
         if(emitted.isNotEmpty())return true
-        if(page.baseUri()!=pageUrl)try{loadExtractor(page.baseUri(),origin,subtitles,::accept)}
-        catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
+        if(page.baseUri()!=pageUrl)tryExtractor(page.baseUri(),origin)
         if(emitted.isNotEmpty())return true
         if (!unresolvedFrame) missingStaticFile?.let { throw mediaError(it) }
         // Players whose URLs are computed in JavaScript are resolved by the host WebView.
@@ -300,8 +343,13 @@ object Playback {
                 }catch(_:Exception){}
             },timeout=18_000L
         )
+        if (requireConfirmed) playerUrl = preferredPlayer ?: page.baseUri()
+        val playerReferer = if (!requireConfirmed) pageUrl else if (preferredPlayer != null) page.baseUri() else origin
         val captured = try {
-            withTimeoutOrNull(20_000) { resolver.resolveUsingWebView(playerUrl, referer = pageUrl, headers = Network.headers(playerUrl)) }
+            withTimeoutOrNull(20_000) {
+                val headers = Network.headers(if (requireConfirmed) playerReferer else playerUrl)
+                resolver.resolveUsingWebView(playerUrl, referer = playerReferer, headers = headers)
+            }
         } catch (e: NotImplementedError) {
             (missingStaticFile ?: rejected.firstOrNull())?.let { throw mediaError(it) }
             throw e

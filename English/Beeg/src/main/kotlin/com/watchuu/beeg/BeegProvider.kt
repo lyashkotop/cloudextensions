@@ -261,7 +261,8 @@ class BeegProvider : MainAPI() {
         } else null
         val original = pageHtml?.let(::originalVideo)
         suspend fun playPartner(url: String): Boolean = try {
-            RequestLimits.optional(9000) { Playback.confirmedLinks(name, data, url, subtitleCallback, callback) } == true
+            // The partner resolver can use Android WebView after checking the published HTML.
+            RequestLimits.optional(28_000) { Playback.confirmedLinks(name, data, url, subtitleCallback, callback) } == true
         } catch (_: NotImplementedError) {
             false
         }
