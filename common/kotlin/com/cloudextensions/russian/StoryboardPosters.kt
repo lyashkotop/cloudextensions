@@ -132,7 +132,7 @@ internal object StoryboardPosters {
             }
         }
 
-    private fun Bitmap.usableAsCover(): Boolean {
+    internal fun Bitmap.usableAsCover(): Boolean {
         val pixels = IntArray(8 * 8)
         for (row in 0 until 8) for (column in 0 until 8) {
             val pixel = getPixel(column * width / 8, row * height / 8)

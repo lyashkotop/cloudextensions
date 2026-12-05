@@ -45,7 +45,7 @@ private val higherReviewConcurrency = setOf(
 private const val SEARCH_PAGE_SIZE = 20
 private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
-private const val NOODLE_SEARCH_POSTER_COUNT = 24
+private const val NOODLE_SEARCH_POSTER_COUNT = 60
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -995,7 +995,8 @@ class ReliableProvider(
                     SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, ::queueHomePoster,
                         coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null,
                         preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
-                        repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT)
+                        repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
+                        validator = if (preferRussianSearch) { url, headers -> NoodlePosters.usableImage(url, headers) } else null)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
                 return@pageOutput newSearchResponseList(visible, saved.hasNext)
@@ -1223,6 +1224,7 @@ class ReliableProvider(
                 withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
                 preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
                 repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
+                validator = if (preferRussianSearch) { url, headers -> NoodlePosters.usableImage(url, headers) } else null,
             )
                 else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()

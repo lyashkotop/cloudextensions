@@ -1,6 +1,11 @@
 package com.cloudextensions.russian
 
+import android.graphics.BitmapFactory
 import com.lagradost.cloudstream3.SearchResponseList
+import com.lagradost.cloudstream3.app
+import okhttp3.Request
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
@@ -43,6 +48,44 @@ internal object NoodlePosters {
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
     private val previewPattern = Regex("""(?i)(?:^|[/_ .-])(?:preview|trailer|ads?|preroll)(?:[/_ .-]|$)""")
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
+
+    private val coverChecks = Semaphore(8)
+    private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
+
+    suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L): Boolean? {
+        // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
+        if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
+        fun cached() = checkedCovers[url]?.takeIf {
+            System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
+        }?.second
+        cached()?.let { return it }
+        return coverChecks.withPermit {
+            cached()?.let { return@withPermit it }
+            RequestLimits.optional(timeout) {
+                val request = Request.Builder().url(url).apply {
+                    headers.forEach { (name, value) -> header(name, value) }
+                }.build()
+                val usable = Network.read(request, app.baseClient) { response ->
+                    if (!response.isSuccessful) return@read if (response.code in listOf(404, 410)) false else null
+                    val body = response.body?.source() ?: return@read false
+                    if (body.request(1_048_577L)) return@read null
+                    val bytes = body.readByteArray()
+                    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, dimensions)
+                    if (dimensions.outWidth < 96 || dimensions.outHeight < 64) return@read false
+                    val reduced = BitmapFactory.Options().apply {
+                        inSampleSize = (maxOf(dimensions.outWidth, dimensions.outHeight) / 160).coerceAtLeast(1)
+                    }
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
+                    try {
+                        with(StoryboardPosters) { bitmap.usableAsCover() }
+                    } finally { bitmap.recycle() }
+                }
+                if (usable != null) checkedCovers[url] = System.nanoTime() to usable
+                usable
+            }
+        }
+    }
 
     private fun originalImage(poster: String): String? {
         val uri = try { URI(poster) } catch (_: java.net.URISyntaxException) { return null }
@@ -164,7 +207,7 @@ internal object NoodlePosters {
                 tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
-                    results.send(image to PosterRequests.check(image, requestHeaders, timeout))
+                    results.send(image to usableImage(image, requestHeaders, timeout))
                 }
             }
             try {

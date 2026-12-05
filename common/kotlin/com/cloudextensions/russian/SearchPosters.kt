@@ -34,6 +34,7 @@ internal object SearchPosters {
         preserveOrder: Boolean = false,
         visible: Int = VISIBLE,
         repairCount: Int = visible,
+        validator: (suspend (String, Map<String, String>) -> Boolean?)? = null,
     ): List<SearchResponse> {
         val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
@@ -48,11 +49,11 @@ internal object SearchPosters {
                     async {
                         val original = candidates[index]
                         if (index >= leading) delay(300)
-                        if (verify(original, decode = index < leading)) {
+                        if (verify(original, decode = index < leading, validator = validator)) {
                             ready[index] = original
                         } else if (original is MovieSearchResponse) {
                             val repaired = repair(original)
-                            if (repaired.posterUrl != original.posterUrl && verify(repaired)) ready[index] = repaired
+                            if (repaired.posterUrl != original.posterUrl && verify(repaired, validator = validator)) ready[index] = repaired
                         }
                     }
                 }
@@ -80,10 +81,9 @@ internal object SearchPosters {
         val ordered = if (preserveOrder) items.mapIndexed { index, card -> ready[index] ?: card }
             else first.map { ready.getValue(it) } +
                 items.mapIndexedNotNull { index, card -> if (index in first) null else card }
-        if (first.size < leading) {
-            (0 until leading).filterNot(ready::containsKey).forEach { index ->
-                (candidates[index] as? MovieSearchResponse)?.let(defer)
-            }
+        val deferredCount = if (validator != null) repairUntil else if (first.size < leading) leading else 0
+        (0 until deferredCount).filterNot(ready::containsKey).forEach { index ->
+            (candidates[index] as? MovieSearchResponse)?.let(defer)
         }
         ImagePrefetch.warm(ordered.take(visible), priority = true)
         return ordered
@@ -95,10 +95,14 @@ internal object SearchPosters {
         return PosterRequests.confirmed(url, card.posterHeaders.orEmpty())
     }
 
-    private suspend fun verify(card: SearchResponse, decode: Boolean = true): Boolean {
+    private suspend fun verify(
+        card: SearchResponse, decode: Boolean = true,
+        validator: (suspend (String, Map<String, String>) -> Boolean?)? = null,
+    ): Boolean {
         val url = card.posterUrl?.takeIf(String::isNotBlank) ?: return false
         val headers = card.posterHeaders.orEmpty()
         if (url.startsWith("file:")) return runCatching { File(URI(url)).isFile }.getOrDefault(false)
+        if (validator != null) return validator(url, headers) == true
         if (Metadata.imageUrl(card.url, url) == null || PosterRequests.knownUnavailable(url, headers)) return false
         if (decode && withTimeoutOrNull(DECODE_BUDGET_MS) { ImagePrefetch.await(url, headers) } == true) return true
         return PosterRequests.available(url, headers, 450L)
