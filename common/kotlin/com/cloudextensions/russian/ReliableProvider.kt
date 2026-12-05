@@ -147,7 +147,7 @@ class ReliableProvider(
         items: List<SearchResponse>, expandTitles: Boolean = true, warmPosters: Boolean = true,
     ): List<SearchResponse> = coroutineScope {
         val deadline = System.nanoTime() + 3_000_000_000L
-        val allowed = items.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
+        val allowed = distinctListings(items.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) })
         val posters = allowed.map { card -> normalizeCard(card, title = card.name) }
         if (warmPosters) ImagePrefetch.warm(posters, priority = true)
         val titles = allowed.map { card ->
@@ -188,7 +188,7 @@ class ReliableProvider(
     private val detailPrefetch = CoroutineScope(SupervisorJob() + Dispatchers.IO + Network.Background)
     private val pendingHomePosters by lazy {
         Channel<MovieSearchResponse>(48).also { queue ->
-            repeat(2) {
+            repeat(if (source is NoodlePosterSource) 3 else 2) {
                 detailPrefetch.launch {
                     val provider = source as? PosterSource ?: return@launch
                     for (card in queue) {
@@ -228,7 +228,7 @@ class ReliableProvider(
         if (card !is MovieSearchResponse) return@mapIndexed card
         val headers = card.posterHeaders.orEmpty()
         val original = card.posterUrl
-        val resolved = cachedPoster(PosterKey(videoKey(card.url), original, headers))
+        val resolved = cachedSearchPoster(card).posterUrl
         if (resolved != null && resolved != original) {
             card.copy(posterUrl = resolved, posterHeaders = resolvedPosterHeaders(resolved, card.url, headers))
         } else {
@@ -245,7 +245,9 @@ class ReliableProvider(
         val provider = source as? PosterSource ?: return SearchPosters.repairFromDetail(card)
         val headers = card.posterHeaders.orEmpty()
         val poster = resolvePoster(provider, card.url, card.posterUrl, headers)
-        if (poster == null || poster == card.posterUrl) return SearchPosters.repairFromDetail(card)
+        if (poster == null || poster == card.posterUrl) {
+            return if (provider is NoodlePosterSource) card else SearchPosters.repairFromDetail(card)
+        }
         Metadata.rememberPoster(card.url, poster)
         return card.copy(posterUrl = poster, posterHeaders = resolvedPosterHeaders(poster, card.url, headers))
     }
@@ -253,8 +255,11 @@ class ReliableProvider(
     private fun cachedSearchPoster(item: SearchResponse): SearchResponse {
         if (item !is MovieSearchResponse || (source !is NoodlePosterSource && providerId != "Strip2")) return item
         val headers = item.posterHeaders.orEmpty()
-        val image = cachedPoster(PosterKey(videoKey(item.url), item.posterUrl, headers))
-            ?: (if (source is NoodlePosterSource) StoryboardPosters.cached(item.url) else null)
+        val original = item.posterUrl
+        val image = cachedPoster(PosterKey(videoKey(item.url), original, headers))
+            ?: (if (source is NoodlePosterSource &&
+                (original.isNullOrBlank() || !PosterRequests.confirmed(original, headers)))
+                StoryboardPosters.cached(item.url) else null)
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
@@ -413,7 +418,7 @@ class ReliableProvider(
                 normalized.mapNotNull { accepted[searchKey(it)] }
             }
         }
-        reviewed.map { card ->
+        distinctListings(reviewed).map { card ->
             async {
                 if (card !is MovieSearchResponse || !Metadata.isTruncatedTitle(card.name)) return@async card
                 val title = RequestLimits.optional(remainingMillis(deadline)) { expandTitle(card, deadline) }
@@ -423,7 +428,7 @@ class ReliableProvider(
             }
         }.awaitAll().filterNotNull()
     }
-    private val randomHome = RandomHome(::searchKey)
+    private val randomHome = RandomHome(::searchKey, ::listingKeys)
     private data class HomeKey(val origin: String, val request: MainPageRequest, val filtered: Boolean)
     private data class CachedHome(val storedAt: Long, val response: HomePageResponse)
     private val recentHome = java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(16))
@@ -466,7 +471,11 @@ class ReliableProvider(
             System.nanoTime() - it.storedAt < maxAge && it.response.items.all { row ->
                 row.list.all { card -> isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url)) }
             }
-        }?.response
+        }?.response?.let { response ->
+            if (source is NoodlePosterSource) newHomePageResponse(
+                response.items.map { it.copy(list = it.list.map(::cachedSearchPoster)) }, response.hasNext,
+            ) else response
+        }
         cachedRows(HOME_RESPONSE_CACHE_AGE_NANOS)?.let { return it }
         fun recoverRow(): HomePageResponse {
             val recent = if (providerId == "Perdol") cachedRows(PERDOL_HOME_RECOVERY_AGE_NANOS) else null
@@ -603,11 +612,13 @@ class ReliableProvider(
         if (source is NoodlePosterSource && (source as? SearchPolicy)?.translateQueries == true) NoodleCatalogue.identity(card.url)
         else Metadata.streakReuploadKey(card.url) ?: Metadata.catalogueKey(providerId, card.url)
 
-    private fun listingKeys(card: SearchResponse): Set<String> =
-        if (providerId == "TubeBDSM" || providerId == "HcBDSMX") Metadata.catalogueKeys(providerId, card.url) else setOf(searchKey(card))
+    private fun listingKeys(card: SearchResponse): Set<String> = when {
+        source is NoodlePosterSource -> NoodleCatalogue.keys(card.url)
+        else -> Metadata.catalogueKeys(providerId, card.url) + searchKey(card)
+    }
 
     private fun distinctListings(cards: List<SearchResponse>): List<SearchResponse> {
-        if (providerId != "TubeBDSM" && providerId != "HcBDSMX") return cards.distinctBy(::searchKey)
+        if (source is NoodlePosterSource) return NoodleCatalogue.distinct(cards)
         val seen = hashSetOf<String>()
         return cards.filter { card ->
             val keys = listingKeys(card)
@@ -948,12 +959,15 @@ class ReliableProvider(
             } else null
             history.pages[page]?.let {
                 val saved = it.response
-                val fresh = saved.items.filter { card ->
+                val fresh = distinctListings(saved.items.filter { card ->
                     isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url))
-                }.map(::cachedSearchPoster)
+                }).map(::cachedSearchPoster)
                 val needsPosterCheck = fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }
                 val visible = if (page == 1 && (fresh.size != saved.items.size || needsPosterCheck)) {
-                    SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, visible = SEARCH_PAGE_MINIMUM)
+                    SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, ::queueHomePoster,
+                        coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null,
+                        preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
+                        repairCount = if (preferRussianSearch) 6 else SEARCH_POSTER_COUNT)
                 } else fresh.also { ImagePrefetch.warm(it, priority = true) }
                 prefetchCards(visible)
                 return@pageOutput newSearchResponseList(visible, saved.hasNext)
@@ -966,6 +980,7 @@ class ReliableProvider(
             var pending = previous?.pending
             val seen = history.firstSeenAt.asSequence().filter { it.value < page }.mapTo(hashSetOf()) { it.key }
             val cards = mutableListOf<SearchResponse>()
+            val previousCards = if (providerId == "HcBDSMX") previous?.response?.items.orEmpty() else emptyList()
             val categories = hashSetOf<String>()
             var limit = MAX_UPSTREAM_PAGES_PER_EXPANSION
             var deadline: Long? = null
@@ -995,7 +1010,7 @@ class ReliableProvider(
                 synchronized(early) {
                     if (visible.isNotEmpty() && firstPhotos == null) {
                         firstPhotos = searchScope.launch {
-                            SearchPosters.precheck(visible.take(SEARCH_PAGE_MINIMUM).map { normalizeCard(it) })
+                            SearchPosters.precheck(visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) })
                         }
                     }
                     for (card in visible) {
@@ -1065,16 +1080,32 @@ class ReliableProvider(
                 val capacity = if (extraDeadline == null) SEARCH_PAGE_SIZE else SEARCH_PAGE_SIZE * if (buffered) 3 else 2
                 val count = capacity - cards.size
                 val batch = available.take(count)
+                if (providerId == "HcBDSMX") {
+                    val possible = (batch + cards + previousCards).distinctBy { videoKey(it.url) }
+                    val repeated = possible.mapNotNull { Metadata.titleIdentity(it.name) }.groupingBy { it }.eachCount()
+                    val candidates = possible.filter {
+                        val occurrences = Metadata.titleIdentity(it.name)?.let(repeated::get) ?: 0
+                        !Metadata.hcHasDuration(it.url) && occurrences > 1
+                    }.take(6)
+                    if (candidates.isNotEmpty()) {
+                        withTimeoutOrNull(minOf(1_250L, remainingMillis(reviewDeadline))) {
+                            candidates.map { card -> async { review(card, reviewDeadline) } }.awaitAll()
+                        }
+                        previousCards.flatMapTo(seen, ::listingKeys)
+                        cards.flatMapTo(seen, ::listingKeys)
+                    }
+                }
+                val freshBatch = distinctListings(batch.filter { listingKeys(it).none(seen::contains) })
                 val fastDeadline = if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
-                var checked = prepareSearch(batch, fastDeadline, candidates.reviewRank, early,
+                var checked = prepareSearch(freshBatch, fastDeadline, candidates.reviewRank, early,
                     firstPage = page == 1 && extraDeadline == null)
                 if ((checked.isEmpty() || firstPage && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
                     useFastBudget = false
-                    checked = prepareSearch(batch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
+                    checked = prepareSearch(freshBatch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
                 }
                 if (!completeBatch && (checked.isEmpty() || cards.size + checked.size < minimum)) {
                     useFastBudget = false
@@ -1086,7 +1117,8 @@ class ReliableProvider(
                 }
                 // Retry unconfirmed strict candidates once, after cards that have not been checked yet.
                 val checkedKeys = checked.mapTo(hashSetOf(), ::searchKey)
-                val retry = if (requiresSearchReview) batch.filter {
+                checked = distinctListings(checked.filter { listingKeys(it).none(seen::contains) })
+                val retry = if (requiresSearchReview) freshBatch.filter {
                     val key = searchKey(it)
                     key !in checkedKeys && (extraDeadline != null || key !in candidates.retried) &&
                         savedReview(it.url)?.allowed != false
@@ -1154,10 +1186,11 @@ class ReliableProvider(
             }
             val coverDeadline = if (noodleCoverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
-            val withCachedPosters = cards.map(::cachedSearchPoster)
+            val withCachedPosters = distinctListings(cards).map(::cachedSearchPoster)
             val prepared = if (page == 1) SearchPosters.prepare(
                 withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
-                preserveOrder = preferRussianSearch, visible = SEARCH_PAGE_MINIMUM,
+                preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
+                repairCount = if (preferRussianSearch) 6 else SEARCH_POSTER_COUNT,
             )
                 else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             firstPhotos?.cancel()
@@ -1165,10 +1198,10 @@ class ReliableProvider(
                 val upcoming = if (page == 1) prepared.drop(SEARCH_POSTER_COUNT) else prepared
                 ImagePrefetch.warm(upcoming)
                 upcoming.asSequence().filterIsInstance<MovieSearchResponse>()
-                    .filterNot(SearchPosters::confirmed).take(9).forEach(::queueHomePoster)
+                    .filterNot(SearchPosters::confirmed).forEach(::queueHomePoster)
             }
             ImagePrefetch.warm(related)
-            val response = newSearchResponseList((prepared + related).filter { isListable(it.url) }, pending != null || canFetch)
+            val response = newSearchResponseList(distinctListings((prepared + related).filter { isListable(it.url) }), pending != null || canFetch)
             if (providerId in recommendFromSearch && prepared.size > 1) {
                 synchronized(searchRecommendations) {
                     for (card in prepared) searchRecommendations[CardKey(card.url, cacheKey.filtered)] = prepared
@@ -1211,7 +1244,11 @@ class ReliableProvider(
         if (System.nanoTime() - time > DETAIL_MAX_AGE_NANOS || !isListable(key.url) ||
             !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)) return null
         return snapshot(card).also { fresh ->
-            Metadata.savedPoster(key.url)?.takeIf {
+            val existing = fresh.posterUrl
+            val generated = if (source is NoodlePosterSource &&
+                (existing.isNullOrBlank() || !PosterRequests.confirmed(existing, fresh.posterHeaders.orEmpty()))
+            ) StoryboardPosters.cached(key.url) else null
+            (generated ?: Metadata.savedPoster(key.url))?.takeIf {
                 it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl)
             }?.let { poster ->
                 val headers = resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
@@ -1222,7 +1259,7 @@ class ReliableProvider(
                     fresh.posterHeaders = headers
                 }
             }
-            fresh.recommendations = recommendationCards(key, card.recommendations.orEmpty())
+            fresh.recommendations = recommendationCards(key, card.recommendations.orEmpty()).map(::cachedSearchPoster)
         }
     }
 
@@ -1298,14 +1335,14 @@ class ReliableProvider(
         limit: Int = RECOMMENDATION_LIMIT,
         verifiedOnly: Boolean = key.filtered,
     ): List<SearchResponse> {
-        val current = Metadata.catalogueKeys(providerId, key.url)
-        return distinctListings(proposed + searchRecommendations[key].orEmpty()).asSequence()
-            .filter { card ->
+        val current = if (source is NoodlePosterSource) NoodleCatalogue.keys(key.url)
+            else Metadata.catalogueKeys(providerId, key.url)
+        val eligible = (proposed + searchRecommendations[key].orEmpty()).filter { card ->
                 listingKeys(card).none(current::contains) && isListable(card.url) &&
                     accepts(card.name, Metadata.cardTags(card.url)) &&
                     (!verifiedOnly || savedReview(card.url)?.allowed == true)
             }
-            .take(limit).toList()
+        return distinctListings(eligible).take(limit)
     }
 
     private suspend fun loadCard(key: CardKey, background: Boolean): LoadResponse = coroutineScope {
@@ -1360,6 +1397,7 @@ class ReliableProvider(
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
+                    provider is NoodlePosterSource && !background -> 4_800L
                     needsReplacement -> 1_600L
                     else -> EXISTING_POSTER_REPAIR_MS
                 }

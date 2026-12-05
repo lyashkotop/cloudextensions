@@ -12,6 +12,7 @@ import okhttp3.Request
 /** Gives the local decoder the first frames and the MP4 index at their original file offsets. */
 internal object Mp4PosterInput {
     private const val PREFIX_BYTES = 512 * 1024
+    private const val EXTENDED_PREFIX_BYTES = 2 * 1024 * 1024
     private const val INDEX_BYTES = 2 * 1024 * 1024
     private const val MAX_FILE_BYTES = 2L * 1024 * 1024 * 1024
     private const val FTYP = 0x66747970
@@ -77,6 +78,20 @@ internal object Mp4PosterInput {
             position += box.size.toInt()
         }
         return false
+    }
+
+    suspend fun extend(destination: File, url: String, referer: String): Boolean {
+        val total = destination.length()
+        if (total <= PREFIX_BYTES) return false
+        val part = read(url, referer, PREFIX_BYTES.toLong(), EXTENDED_PREFIX_BYTES - PREFIX_BYTES)
+            ?.takeIf { it.total == total } ?: return false
+        withContext(Dispatchers.IO) {
+            RandomAccessFile(destination, "rw").use {
+                it.seek(PREFIX_BYTES.toLong())
+                it.write(part.bytes)
+            }
+        }
+        return true
     }
 
     private suspend fun write(destination: File, prefix: Part, offset: Long, index: ByteArray?) =

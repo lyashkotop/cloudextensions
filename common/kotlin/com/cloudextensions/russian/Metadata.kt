@@ -27,7 +27,8 @@ object Metadata {
     private val streakListingKeys = Collections.synchronizedMap(BoundedMap<String,String>(1024))
     private val tubeListingKeys = Collections.synchronizedMap(BoundedMap<String, String>(4096))
     private val tubeClipKeys = Collections.synchronizedMap(BoundedMap<String, String>(4096))
-    private val hcListingKeys = Collections.synchronizedMap(BoundedMap<String, String>(1024))
+    private val hcListingKeys = Collections.synchronizedMap(BoundedMap<String, String>(4096))
+    private val listingReuploads = Collections.synchronizedMap(BoundedMap<String, String>(4096))
     private val tubeErrorPrefix = Regex("""(?iu)^(?:видео недоступно|video (?:is )?unavailable)(?:[\s:!.–—-]+|$)""")
     private val hcPosterKeys = Collections.synchronizedMap(BoundedMap<String, String>(1024))
     private val hcSourcePoster = Regex("""^/media/videos/tmb/(\d+)/[^/]+$""")
@@ -44,10 +45,11 @@ object Metadata {
 
     internal fun catalogueKeys(source: String?, url: String): Set<String> {
         val key = catalogueKey(source, url)
+        val reupload = listingReuploadKey(source, url)
         return when (source) {
-            "TubeBDSM" -> setOfNotNull(key, tubeClipKeys[url])
-            "HcBDSMX" -> setOfNotNull(key, videoKey(url), hcPosterKeys[videoKey(url)])
-            else -> setOf(key)
+            "TubeBDSM" -> setOfNotNull(key, videoKey(url), reupload, tubeClipKeys[url])
+            "HcBDSMX" -> setOfNotNull(key, videoKey(url), reupload, hcPosterKeys[videoKey(url)])
+            else -> setOfNotNull(key, reupload)
         }
     }
 
@@ -154,6 +156,29 @@ object Metadata {
     internal fun isTruncatedTitle(title: String): Boolean = truncated.containsMatchIn(title.trim())
     internal fun cardTags(url: String): List<String> = listedTags[videoKey(url)].orEmpty()
     internal fun streakReuploadKey(url: String): String? = streakListingKeys[videoKey(url)]
+    private fun listingVideoKey(source: String?, url: String): String =
+        "$source:" + if (source == "NoodleMagazine") NoodleCatalogue.identity(url) else videoKey(url)
+
+    internal fun listingReuploadKey(source: String?, url: String): String? =
+        listingReuploads[listingVideoKey(source, url)]
+
+    private fun rememberListingReupload(source: String, url: String, title: String, duration: String, tags: Collection<String>) {
+        if (duration.isBlank()) return
+        val titleKey = titleIdentity(title) ?: return
+        val fingerprint = if (titleKey.count { it == ' ' } >= 4) titleKey else {
+            val tagKeys = tags.mapNotNull(::tag).map { it.lowercase(Locale.ROOT) }.distinct().sorted()
+            if (tagKeys.size < 3) return
+            "$titleKey:${tagKeys.joinToString("|")}"
+        }
+        listingReuploads.putIfAbsent(listingVideoKey(source, url), "$source:reupload:$duration:$fingerprint")
+    }
+    internal fun hcHasDuration(url: String): Boolean = durations[videoKey(url)]?.isNotBlank() == true
+
+    internal fun titleIdentity(title: String): String? {
+        if (isTruncatedTitle(title)) return null
+        val words = titleWord.findAll(title.lowercase(Locale.ROOT)).map { it.value }.toList()
+        return words.joinToString(" ").takeIf { words.size >= 3 }
+    }
 
     fun title(url: String, candidates: List<String>, language: String = "", fromDetail: Boolean = false): String {
         val values = candidates.map(::clean).filter {
@@ -269,14 +294,13 @@ object Metadata {
                 }
             }
             val picture=poster(link,page.baseUri()) ?: poster(card,page.baseUri());if(picture!=null)rememberPoster(url,picture)
-            if (spec.id == "HcBDSMX") rememberHcKeys(url, visible.ifBlank { label }, fullDuration, picture)
+            if (spec.id == "HcBDSMX") rememberHcKeys(url, label, fullDuration, picture)
+            rememberListingReupload(spec.id, url, label, fullDuration, tags)
             val key = catalogueKey(spec.id, url)
-            if (tube || spec.id == "HcBDSMX") {
-                val identities = catalogueKeys(spec.id, url)
-                val duplicate = identities.any(listingIdentities::contains)
-                listingIdentities.addAll(identities)
-                if (duplicate) continue
-            }
+            val identities = if (spec.id == "NoodleMagazine") NoodleCatalogue.keys(url) else catalogueKeys(spec.id, url)
+            val duplicate = identities.any(listingIdentities::contains)
+            listingIdentities.addAll(identities)
+            if (duplicate) continue
             if (key !in result) {
                 result[key] = VideoCard(label, url, picture, fullDuration, tags)
             }
@@ -285,11 +309,8 @@ object Metadata {
     }
     private fun rememberHcKeys(url: String, title: String, duration: String, poster: String?) {
         val id = videoKey(url)
-        if (duration.isNotBlank() && !isTruncatedTitle(title)) {
-            val words = titleWord.findAll(title.lowercase(Locale.ROOT)).map { it.value }.toList()
-            if (words.size >= 3) {
-                hcListingKeys.putIfAbsent(id, "hcbdsm:clip:$duration:${words.joinToString(" ")}")
-            }
+        if (duration.isNotBlank()) titleIdentity(title)?.let {
+            hcListingKeys.putIfAbsent(id, "hcbdsm:clip:$duration:$it")
         }
         val image = poster?.toHttpUrlOrNull() ?: return
         val host = image.host
@@ -377,6 +398,8 @@ object Metadata {
             page.selectFirst("meta[name=og:image]")?.attr("content"),
             page.selectFirst("video[poster]")?.attr("poster"),
             page.selectFirst("link[rel=image_src]")?.attr("href"))
+        if (spec.id == "HcBDSMX") rememberHcKeys(page.baseUri(), rawTitle, duration, poster)
+        rememberListingReupload(spec.id, page.baseUri(), rawTitle, duration, tags)
         val year=data?.optString("uploadDate")?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2100 }
         return VideoDetail(rawTitle,poster,summary,tags,duration,year)
     }

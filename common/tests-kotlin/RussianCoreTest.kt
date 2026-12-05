@@ -400,6 +400,24 @@ fun main(args:Array<String>) {
     verify(Metadata.cards(noMatch,noodleSpec).isEmpty(),"Noodle fallback recommendations are not search results")
     val realMatch=Jsoup.parse("<div id=list_videos><div class=item><a href='/watch/2/' title='Source result'>Source result</a></div></div>","https://example.org/video/query")
     verify(Metadata.cards(realMatch,noodleSpec).size==1,"Noodle genuine search block is parsed")
+    val noodleUploads = Jsoup.parse("""
+        <div id=list_videos>
+          <div class=item><a href="/watch/-42_1" title="An original clip title here"><span class=duration>02:11</span></a></div>
+          <div class=item><a href="/watch/-42_2" title="An original clip title here!"><span class=duration>02:11</span></a></div>
+          <div class=item><a href="/watch/-42_3" title="A completely different clip title"><span class=duration>02:11</span></a></div>
+          <div class=item><a href="/watch/-42_4" title="An original clip title here"><span class=duration>02:12</span></a></div>
+        </div>
+        """, "https://hot.tyler-brown.com/video/query")
+    verify(Metadata.cards(noodleUploads,noodleSpec.copy(id = "NoodleMagazine")).map { it.url.substringAfterLast('/') } ==
+        listOf("-42_1", "-42_3", "-42_4"), "Noodle removes exact reuploads without merging different titles or durations")
+    val taggedUploads = Jsoup.parse("""
+        <a class=clip href="/video/310/"><h3>A short name</h3><span class=duration>02:11</span><i data-tag=first></i><i data-tag=second></i><i data-tag=third></i></a>
+        <a class=clip href="/video/311/"><h3>A short name!</h3><span class=duration>02:11</span><i data-tag=THIRD></i><i data-tag=first></i><i data-tag=second></i></a>
+        <a class=clip href="/video/312/"><h3>A short name</h3><span class=duration>02:11</span><i data-tag=first></i><i data-tag=second></i><i data-tag=fourth></i></a>
+        """, "https://example.org/")
+    verify(Metadata.cards(taggedUploads,hcSpec.copy(id = "Example")).map { it.url } ==
+        listOf("https://example.org/video/310/", "https://example.org/video/312/"),
+        "Short equal titles require corroborating tags and exact duration")
     val stripLazy=Jsoup.parse("<img class=js-preview src='data:image/png;base64,placeholder' data-s='https://images.example.org/actual-preview.jpg'>","https://example.org/")
     verify(Metadata.poster(stripLazy,"https://example.org/")=="https://images.example.org/actual-preview.jpg","Strip2 data-s preview survives a data URI placeholder")
     val responsive=Jsoup.parse("<picture><source srcset='/small.jpg 320w, /actual.jpg 640w'><img src='/placeholder.svg'></picture>","https://example.org/")

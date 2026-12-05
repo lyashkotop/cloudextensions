@@ -20,8 +20,8 @@ class NoodleCatalogue {
             val cards = distinct(fetch())
             if (number == 1) feed.pages.clear()
             val earlier = feed.pages.asSequence().filter { it.key < number }.flatMap { it.value.asSequence() }.toSet()
-            cards.filter { identity(it.url) !in earlier }.also { fresh ->
-                feed.pages[number] = fresh.mapTo(mutableSetOf()) { identity(it.url) }
+            cards.filter { keys(it.url).none(earlier::contains) }.also { fresh ->
+                feed.pages[number] = fresh.flatMapTo(mutableSetOf()) { keys(it.url) }
             }
         }
     }
@@ -30,9 +30,17 @@ class NoodleCatalogue {
         private val videoId = Regex("""-?\d+_\d+""")
 
         fun distinct(cards: List<SearchResponse>, current: String? = null): List<SearchResponse> {
-            val excluded = current?.let(::identity)
-            return cards.distinctBy { identity(it.url) }.filter { identity(it.url) != excluded }
+            val seen = current?.let(::keys)?.toMutableSet() ?: hashSetOf()
+            return cards.filter { card ->
+                val identities = keys(card.url)
+                if (identities.any(seen::contains)) false else {
+                    seen.addAll(identities)
+                    true
+                }
+            }
         }
+
+        internal fun keys(url: String): Set<String> = setOfNotNull(identity(url), Metadata.listingReuploadKey("NoodleMagazine", url))
 
         internal fun identity(url: String): String {
             val path = url.toHttpUrlOrNull()?.pathSegments.orEmpty()

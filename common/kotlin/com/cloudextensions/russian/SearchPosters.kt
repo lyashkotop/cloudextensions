@@ -33,19 +33,22 @@ internal object SearchPosters {
         coverBudgetMs: Long? = null,
         preserveOrder: Boolean = false,
         visible: Int = VISIBLE,
+        repairCount: Int = visible,
     ): List<SearchResponse> {
         val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / 1_000_000L)
         if (items.isEmpty() || budget <= 0) return items
         val ready = ConcurrentHashMap<Int, SearchResponse>()
         val candidates = items.take(CANDIDATES)
         val leading = minOf(visible, candidates.size)
+        val repairUntil = minOf(repairCount, candidates.size).coerceAtLeast(leading)
 
         withTimeoutOrNull(budget) {
             coroutineScope {
-                val leadingChecks = (0 until leading).map { index ->
+                val leadingChecks = (0 until repairUntil).map { index ->
                     async {
                         val original = candidates[index]
-                        if (verify(original)) {
+                        if (index >= leading) delay(300)
+                        if (verify(original, decode = index < leading)) {
                             ready[index] = original
                         } else if (original is MovieSearchResponse) {
                             val repaired = repair(original)
@@ -55,9 +58,9 @@ internal object SearchPosters {
                 }
                 // Give the requested order a head start. Check later cards only when a visible photo may be missing.
                 val backup = async {
-                    if (preserveOrder || candidates.size <= leading) return@async
+                    if (preserveOrder || candidates.size <= repairUntil) return@async
                     delay(300)
-                    for (start in leading until candidates.size step visible) {
+                    for (start in repairUntil until candidates.size step visible) {
                         if ((0 until leading).all(ready::containsKey)) break
                         (start until minOf(start + visible, candidates.size)).map { index ->
                             async {

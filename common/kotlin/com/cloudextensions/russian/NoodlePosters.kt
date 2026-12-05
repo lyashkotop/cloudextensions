@@ -40,6 +40,7 @@ internal object NoodlePosters {
     private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Candidates>>(256))
     // The image proxy includes the upstream image host and path in the preview URL.
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
+    private val previewPattern = Regex("""(?i)(?:^|[/_ .-])(?:preview|trailer|ads?|preroll)(?:[/_ .-]|$)""")
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
 
     private fun originalImage(poster: String): String? {
@@ -117,17 +118,25 @@ internal object NoodlePosters {
             val sources = playlist.optJSONArray("sources") ?: return@flatMap emptySequence()
             (0 until sources.length()).asSequence().mapNotNull(sources::optJSONObject)
         }.mapNotNull { entry ->
-            val media = absolute(base, entry.optString("file"))?.toHttpUrlOrNull() ?: return@mapNotNull null
-            if (!media.isHttps || !media.encodedPath.endsWith(".mp4", true)) return@mapNotNull null
-            val height = entry.optString("label").trim().removeSuffix("p").toIntOrNull() ?: return@mapNotNull null
-            if (height !in 1..QualityLinks.MAX_HEIGHT) return@mapNotNull null
-            height to media.toString()
-        }.sortedWith(compareBy<Pair<Int, String>> {
-            // Prefer the working media host when the player publishes both CDN variants.
-            it.second.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro"
-        }.thenBy { it.first }).map { it.second }.distinct().toList()
-        return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos).also {
-            alternatives[videoKey(url)] = System.nanoTime() to it
+            val media = absolute(base, entry.optString("file").ifBlank { entry.optString("src") })
+                ?.toHttpUrlOrNull() ?: return@mapNotNull null
+            val label = entry.optString("label").trim()
+            if (!media.isHttps || !media.encodedPath.endsWith(".mp4", true) ||
+                previewPattern.containsMatchIn(media.encodedPath) || previewPattern.containsMatchIn(label)) return@mapNotNull null
+            val height = label.removeSuffix("p").toIntOrNull()
+            if (height != null && height !in 1..QualityLinks.MAX_HEIGHT) return@mapNotNull null
+            (height ?: Int.MAX_VALUE) to media.toString()
+        }.sortedWith(compareBy<Pair<Int, String>> { (height, _) ->
+            // A 240p keyframe is large enough for a card and fits in a small byte range.
+            when {
+                height == 240 -> 0
+                height < 240 -> 1
+                else -> 2
+            }
+        }.thenBy { it.second.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro" }.thenBy { it.first })
+            .map { it.second }.distinct().toList()
+        return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos.take(3)).also {
+            alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
         }
     }
 
@@ -135,7 +144,7 @@ internal object NoodlePosters {
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
         StoryboardPosters.cached(url)?.let { return it }
-        val saved = alternatives[videoKey(url)]?.takeIf {
+        val saved = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
         }?.second
         val tried = mutableSetOf<String>()

@@ -9,7 +9,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Mix real cards without skipping a source cursor or fetching the same page twice while scrolling. */
-internal class RandomHome(private val identity: (SearchResponse) -> String) {
+internal class RandomHome(
+    private val identity: (SearchResponse) -> String,
+    private val identities: (SearchResponse) -> Set<String> = { setOf(identity(it)) },
+) {
+    private fun unique(cards: List<SearchResponse>, seen: MutableSet<String> = hashSetOf()): List<SearchResponse> =
+        cards.filter { card ->
+            val keys = identities(card)
+            if (keys.any(seen::contains)) false else {
+                seen.addAll(keys)
+                true
+            }
+        }
     private class Feed {
         val mutex = Mutex()
         val pages = BoundedMap<Int, HomePageResponse>(16)
@@ -30,7 +41,11 @@ internal class RandomHome(private val identity: (SearchResponse) -> String) {
                 feed.pages[number]?.let { return@withLock it }
                 return@withLock fetch(number)?.let { response ->
                     val rows = response.items.map { row ->
-                        val cards = row.list.distinctBy(identity)
+                        val seen = feed.pages.asSequence().filter { it.key < number }
+                            .flatMap { it.value.items.asSequence() }.filter { it.name == row.name }
+                            .flatMap { it.list.asSequence() }.flatMap { identities(it).asSequence() }
+                            .toMutableSet()
+                        val cards = unique(row.list, seen)
                         row.copy(list = if (alreadyRandom) cards else cards.shuffled())
                     }
                     newHomePageResponse(rows, response.hasNext).also { feed.pages[number] = it }
@@ -40,7 +55,7 @@ internal class RandomHome(private val identity: (SearchResponse) -> String) {
             val first = fetch(1) ?: return@withLock null
             if (alreadyRandom) {
                 feed.pages.clear()
-                return@withLock newHomePageResponse(first.items.map { it.copy(list = it.list.distinctBy(identity)) }, first.hasNext)
+                return@withLock newHomePageResponse(first.items.map { it.copy(list = unique(it.list)) }, first.hasNext)
                     .also { feed.pages[1] = it }
             }
             val previous = feed.pages[1]?.items.orEmpty().associate { it.name to it.list.firstOrNull()?.let(identity) }
@@ -51,10 +66,10 @@ internal class RandomHome(private val identity: (SearchResponse) -> String) {
 
             val deferred = mutableListOf<HomePageList>()
             val rows = first.items.mapIndexed { index, row ->
-                val leading = row.list.distinctBy(identity)
+                val leading = unique(row.list)
                 val leadingKeys = leading.mapTo(hashSetOf(), identity)
-                val following = second?.items?.get(index)?.list.orEmpty()
-                    .distinctBy(identity).filterNot { identity(it) in leadingKeys }
+                val seen = leading.flatMapTo(hashSetOf(), identities)
+                val following = unique(second?.items?.get(index)?.list.orEmpty(), seen)
                 val mixed = (leading + following).shuffled().toMutableList()
                 val count = leading.size
                 if (count > 0 && following.isNotEmpty() && mixed.take(count).all { identity(it) in leadingKeys }) {
