@@ -54,6 +54,7 @@ private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
 private const val LISTING_TIMEOUT_MS = 22_000L
+private const val NOODLE_HOME_TIMEOUT_MS = 32_000L
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2",
@@ -191,7 +192,7 @@ class ReliableProvider(
         val resolved = if (!home && preferRussianSearch) {
             posterPermits.withPermit { RequestLimits.optional(timeoutMs) { resolve() } }
         } else RequestLimits.optional(timeoutMs) { posterPermits.withPermit { resolve() } }
-        if (resolved != null && resolved != poster) resolvedPosters[key] = System.nanoTime() to resolved
+        if (resolved != null && resolved != poster && (!preferRussianSearch || resolved.startsWith("file:"))) resolvedPosters[key] = System.nanoTime() to resolved
         return resolved
     }
 
@@ -276,8 +277,8 @@ class ReliableProvider(
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
 
-    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> {
-        val prepared = SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
+    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>, budgetMs: Long = NOODLE_SEARCH_POSTER_BUDGET_MS): List<SearchResponse> {
+        val prepared = SearchPosters.prepareAll(items, budgetMs, ::repairSearchPoster).map(::cachedSearchPoster)
         val provider = source as? NoodlePosterSource ?: return prepared
         return SearchPosters.replaceDuplicateCovers(prepared, NOODLE_DUPLICATE_COVER_BUDGET_MS) { card ->
             Network.catalogue { NoodlePosters.replaceCoverWithFrame(provider, card.url, card.posterHeaders.orEmpty()) }
@@ -551,12 +552,14 @@ class ReliableProvider(
         return response
     }
 
-    override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", LISTING_TIMEOUT_MS) {
+    private val homeTimeoutMs get() = if (preferRussianSearch) NOODLE_HOME_TIMEOUT_MS else LISTING_TIMEOUT_MS
+
+    override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", homeTimeoutMs) {
         if (source is OfflineCatalogue) {
             return@required source.getMainPage(page, request) ?: newHomePageResponse(emptyList(), false)
         }
         if (quickHomepage) return@required browseHome(page, request)
-        val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
+        val deadline = System.nanoTime() + homeTimeoutMs * 1_000_000L
         val fastDomashka = providerId == "Domashka"
         val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
@@ -571,7 +574,7 @@ class ReliableProvider(
                     if (preferRussianSearch && source is NoodlePosterSource) {
                         val visible = cards(row.list, expandTitles = false, warmPosters = false).map(::cachedSearchPoster)
                         val remaining = remainingMillis(deadline) - 500L
-                        val ready = RequestLimits.optional(remaining) { prepareNoodleSearchPosters(visible) } ?: visible.map(::cachedSearchPoster)
+                        val ready = RequestLimits.optional(remaining) { prepareNoodleSearchPosters(visible, budgetMs = (remaining - 5_000L).coerceAtLeast(1L)) } ?: visible.map(::cachedSearchPoster)
                         return@async row.copy(list = ready)
                     }
                     if (fastHome) {
