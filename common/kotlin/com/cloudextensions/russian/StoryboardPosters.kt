@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 internal object StoryboardPosters {
     private const val MAX_SHEET_BYTES = 524_288L
@@ -33,19 +34,34 @@ internal object StoryboardPosters {
 
     fun frames(text: String, base: String): List<Frame> {
         if (!text.trimStart('\uFEFF').startsWith("WEBVTT")) return emptyList()
-        val sheets = text.lineSequence().mapNotNull { line ->
+        var cue: Pair<Double, Double>? = null
+        val frames = text.lineSequence().mapNotNull { line ->
+            if (line.isBlank()) cue = null
+            if (" --> " in line) {
+                val start = seconds(line.substringBefore(" --> ").trim())
+                val end = seconds(line.substringAfter(" --> ").trim().substringBefore(' '))
+                cue = if (start != null && end != null && end > start) start to end else null
+            }
+            val (start, end) = cue ?: return@mapNotNull null
             val url = Metadata.imageUrl(base, line.trim().takeIf { "#xywh=" in it }) ?: return@mapNotNull null
             val (x, y, width, height) = coordinates.matchEntire(url.substringAfterLast('#'))
                 ?.groupValues?.drop(1)?.map(String::toInt) ?: return@mapNotNull null
             if (width < 96 || height < 72) return@mapNotNull null
-            Frame(url.substringBeforeLast('#'), x, y, width, height)
-        }.take(3_000).groupBy { it.sheet }.values.take(120).map { frames ->
-            // The first frame can be a black intro even when the same sheet has usable frames.
-            frames[minOf(2, frames.lastIndex)]
+            TimedFrame(start, end, Frame(url.substringBeforeLast('#'), x, y, width, height))
+        }.take(3_000).toList()
+        val midpoint = (frames.maxOfOrNull { it.end } ?: return emptyList()) / 2
+        return frames.sortedBy { abs((it.start + it.end) / 2 - midpoint) }
+            .distinctBy { it.frame.sheet }.take(3).map { it.frame }
+    }
+
+    private data class TimedFrame(val start: Double, val end: Double, val frame: Frame)
+
+    private fun seconds(timestamp: String): Double? {
+        val parts = timestamp.split(':')
+        if (parts.size !in 2..3) return null
+        return parts.fold(0.0) { time, part ->
+            time * 60 + (part.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return null)
         }
-        if (sheets.size <= 6) return sheets
-        return listOf(0, 1, sheets.size / 2, 2, sheets.size / 4, sheets.size * 3 / 4)
-            .distinct().map(sheets::get)
     }
 
     fun cached(video: String): String? = destination(video)?.takeIf { it.isFile && it.length() > 0 }
@@ -55,7 +71,7 @@ internal object StoryboardPosters {
 
     private fun destination(video: String): File? {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
-        val key = MessageDigest.getInstance("SHA-256").digest(NoodleCatalogue.identity(video).toByteArray())
+        val key = MessageDigest.getInstance("SHA-256").digest(("midpoint:" + NoodleCatalogue.identity(video)).toByteArray())
             .joinToString("") { "%02x".format(it) }
         return File(File(cache, "cloudextensions-storyboards"), "$key.jpg")
     }
@@ -84,42 +100,41 @@ internal object StoryboardPosters {
         cached(video)?.let { return it }
         return mediaSlots.withPermit {
             cached(video)?.let { return@withPermit it }
-            val input = withContext(Dispatchers.IO) { File.createTempFile("frame-", ".mp4", file.parentFile?.parentFile) }
-            try {
-                for (media in sources) {
-                    val ready = RequestLimits.optional(1800) { Mp4PosterInput.prepare(input, media, referer) }
-                    if (ready != true) continue
-                    val bitmap = decodeFrame(input) ?: if (RequestLimits.optional(2300) {
-                            Mp4PosterInput.extend(input, media, referer)
-                        } == true) decodeFrame(input) else null
-                    if (bitmap != null) {
-                        return@withPermit try {
-                            withContext(Dispatchers.IO) { saveBitmap(file, bitmap) }
-                        } finally { bitmap.recycle() }
-                    }
-                }
-                null
-            } finally {
-                input.delete()
+            for (media in sources) {
+                val bitmap = decodeFrame(media, referer) ?: continue
+                return@withPermit try {
+                    withContext(Dispatchers.IO) { saveBitmap(file, bitmap) }
+                } finally { bitmap.recycle() }
             }
+            null
         }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private suspend fun decodeFrame(input: File): Bitmap? =
+    private suspend fun decodeFrame(media: String, referer: String): Bitmap? =
         suspendCancellableCoroutine { pending ->
             mediaWorkers.execute {
                 if (!pending.isActive) return@execute
                 val bitmap = try {
                     val retriever = MediaMetadataRetriever()
                     try {
-                        retriever.setDataSource(input.path)
-                        sequenceOf(4_000_000L, 8_000_000L, 12_000_000L, 0L).firstNotNullOfOrNull { position ->
-                            runCatching {
-                                retriever.getFrameAtTime(position, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            }.getOrNull()?.takeIf { frame ->
-                                frame.usableAsCover().also { if (!it) frame.recycle() }
-                            }
+                        val headers = buildMap {
+                            put("User-Agent", NoodlePlayback.USER_AGENT)
+                            if (referer.isNotBlank()) put("Referer", referer)
+                        }
+                        retriever.setDataSource(media, headers)
+                        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()?.takeIf { it in 1..(Long.MAX_VALUE / 500) }
+                        durationMs?.let {
+                            val midpointUs = it * 500
+                            sequenceOf(MediaMetadataRetriever.OPTION_CLOSEST, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                .firstNotNullOfOrNull { option ->
+                                    if (!pending.isActive) return@firstNotNullOfOrNull null
+                                    runCatching { retriever.getFrameAtTime(midpointUs, option) }
+                                        .getOrNull()?.takeIf { frame ->
+                                            frame.usableAsCover().also { usable -> if (!usable) frame.recycle() }
+                                        }
+                                }
                         }
                     } finally {
                         retriever.release()

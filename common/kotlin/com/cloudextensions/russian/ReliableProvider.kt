@@ -45,7 +45,8 @@ private val higherReviewConcurrency = setOf(
 private const val SEARCH_PAGE_SIZE = 20
 private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
-private const val NOODLE_SEARCH_POSTER_COUNT = 60
+private const val NOODLE_SEARCH_PAGE_SIZE = 12
+private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -102,6 +103,7 @@ class ReliableProvider(
     private val preferRussianSearch get() = providerId == "NoodleMagazine"
     override val searchTimeoutMs: Long? get() = if (providerId == "TubeBDSM") 32_000L else source.searchTimeoutMs
     private val searchBudgetMs get() = if (providerId == "TubeBDSM") 30_000L else LISTING_TIMEOUT_MS
+    private val searchPosterReserveMs get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + 500L else 0L
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
@@ -183,11 +185,11 @@ class ReliableProvider(
     ): String? {
         val key = PosterKey(videoKey(url), poster, headers.toMap())
         cachedPoster(key)?.let { return it }
-        val resolved = RequestLimits.optional(timeoutMs) {
-            posterPermits.withPermit {
-                if (home) provider.resolveHomePoster(url, poster, headers) else provider.resolvePoster(url, poster, headers)
-            }
-        }
+        suspend fun resolve() =
+            if (home) provider.resolveHomePoster(url, poster, headers) else provider.resolvePoster(url, poster, headers)
+        val resolved = if (!home && preferRussianSearch) {
+            posterPermits.withPermit { RequestLimits.optional(timeoutMs) { resolve() } }
+        } else RequestLimits.optional(timeoutMs) { posterPermits.withPermit { resolve() } }
         if (resolved != null && resolved != poster) resolvedPosters[key] = System.nanoTime() to resolved
         return resolved
     }
@@ -270,6 +272,9 @@ class ReliableProvider(
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
+
+    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> =
+        SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
 
     private suspend fun withResolvedPosters(
         items: List<SearchResponse>, missingOnly: Boolean = false, home: Boolean = false,
@@ -942,7 +947,7 @@ class ReliableProvider(
             if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
             else SearchHistory().also { searchHistory[cacheKey] = it }
         }
-        val current = RequestLimits.required("Поиск", searchBudgetMs + BDSMPORN_RELATED_RESERVE_MS) {
+        val current = RequestLimits.required("Поиск", searchBudgetMs + maxOf(BDSMPORN_RELATED_RESERVE_MS, searchPosterReserveMs)) {
             history.mutex.withLock {
                 if (page <= history.latestPage && history.pages[page] == null) null
                 else searchPage(query, page, cacheKey, history)
@@ -951,7 +956,7 @@ class ReliableProvider(
         if (current != null) return current
 
         // Replay an old page without changing the cursor the active feed uses to scroll forward.
-        return RequestLimits.required("Поиск", searchBudgetMs) {
+        return RequestLimits.required("Поиск", searchBudgetMs + searchPosterReserveMs) {
             val replay = SearchHistory()
             var result = newSearchResponseList(emptyList(), false)
             for (number in 1..page) {
@@ -965,7 +970,8 @@ class ReliableProvider(
     private suspend fun searchPage(
         query: String, page: Int, cacheKey: SearchCacheKey, history: SearchHistory,
     ): SearchResponseList = RequestLimits.required(
-        "Поиск", searchBudgetMs + if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
+        "Поиск", searchBudgetMs + searchPosterReserveMs +
+            if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
     ) {
         val started = System.nanoTime()
         val listingDeadline = started + searchBudgetMs * 1_000_000L
@@ -988,17 +994,17 @@ class ReliableProvider(
                 val fresh = distinctListings(saved.items.filter { card ->
                     isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url))
                 }).map(::cachedSearchPoster)
-                val needsPosterCheck = fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }
-                val visible = if ((page == 1 || preferRussianSearch) && (fresh.size != saved.items.size || needsPosterCheck)) {
-                    SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, ::queueHomePoster,
-                        coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null,
-                        preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
-                        repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
-                        validator = if (preferRussianSearch) { card, url, headers -> NoodlePosters.usableImage(url, headers, video = card.url) } else null)
-                } else fresh.also { ImagePrefetch.warm(it, priority = true) }
-                val rendered = if (preferRussianSearch) visible.map(::cachedSearchPoster) else visible
-                prefetchCards(rendered)
-                return@pageOutput newSearchResponseList(rendered, saved.hasNext)
+                val visible = when {
+                    preferRussianSearch -> prepareNoodleSearchPosters(fresh)
+                    page == 1 && (fresh.size != saved.items.size || fresh.take(SEARCH_POSTER_COUNT).any { !SearchPosters.confirmed(it) }) ->
+                        SearchPosters.prepare(fresh, listingDeadline, ::repairSearchPoster, ::queueHomePoster,
+                            coverBudgetMs = if (source is NoodlePosterSource) 6_200L else null)
+                    else -> fresh.also { ImagePrefetch.warm(it, priority = true) }
+                }
+                prefetchCards(visible)
+                val response = newSearchResponseList(visible, saved.hasNext)
+                if (preferRussianSearch) history.pages[page] = it.copy(response = response)
+                return@pageOutput response
             }
             // CloudStream normally calls consecutive pages. Independently requested pages retain
             // the provider's existing numeric cursor behavior.
@@ -1036,7 +1042,7 @@ class ReliableProvider(
                     .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                     .distinctBy(::searchKey).take(SEARCH_REVIEW_LIMIT).toList()
                 synchronized(early) {
-                    if (visible.isNotEmpty() && firstPhotos == null) {
+                    if (!preferRussianSearch && visible.isNotEmpty() && firstPhotos == null) {
                         firstPhotos = searchScope.launch {
                             SearchPosters.precheck(visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) })
                         }
@@ -1105,7 +1111,12 @@ class ReliableProvider(
                 val available = candidates.cards.filter {
                     listingKeys(it).none(seen::contains) && isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
                 }
-                val capacity = if (extraDeadline == null) SEARCH_PAGE_SIZE else SEARCH_PAGE_SIZE * if (buffered) 3 else 2
+                val capacity = when {
+                    preferRussianSearch -> NOODLE_SEARCH_PAGE_SIZE
+                    extraDeadline == null -> SEARCH_PAGE_SIZE
+                    buffered -> SEARCH_PAGE_SIZE * 3
+                    else -> SEARCH_PAGE_SIZE * 2
+                }
                 val count = capacity - cards.size
                 val batch = available.take(count)
                 if (providerId == "HcBDSMX") {
@@ -1169,6 +1180,7 @@ class ReliableProvider(
                 }
                 // Retain the upstream cursor and unreviewed cards for the next page.
                 if (providerId == "TubeBDSM" && firstPage && cards.isNotEmpty()) break
+                if (preferRussianSearch && cards.size >= NOODLE_SEARCH_PAGE_SIZE) break
                 val sparse = firstPage && cards.size < minimum
                 val canFillSparsePage = sparse && (pending != null || canFetch) &&
                     sparseDeadline?.let { remainingMillis(it) > 0 } != false
@@ -1210,32 +1222,22 @@ class ReliableProvider(
                 sparseSearchRecommendations(matches, available)
             } else emptyList()
             similarTasks.values.forEach { it.cancel() }
-            prefetchCards(matches)
-            val noodleCoverBudget = when {
-                providerId == "NoodleMagazine" -> 6_200L
-                source is NoodlePosterSource -> 3_400L
-                else -> null
-            }
-            val coverDeadline = if (noodleCoverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
+            if (!preferRussianSearch) prefetchCards(matches)
+            val coverBudget = if (source is NoodlePosterSource) 3_400L else null
+            val coverDeadline = if (coverBudget != null) listingDeadline else if (useFastBudget) minOf(listingDeadline,
                 maxOf(System.nanoTime() + 400_000_000L, firstPageTarget)) else listingDeadline
             val withCachedPosters = distinctListings(cards).map(::cachedSearchPoster)
-            val prepared = if (page == 1 || preferRussianSearch) SearchPosters.prepare(
-                withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, noodleCoverBudget,
-                preserveOrder = preferRussianSearch, visible = SEARCH_POSTER_COUNT,
-                repairCount = if (preferRussianSearch) NOODLE_SEARCH_POSTER_COUNT else SEARCH_POSTER_COUNT,
-                validator = if (preferRussianSearch) { card, url, headers -> NoodlePosters.usableImage(url, headers, video = card.url) } else null,
-            )
-                else withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
-            val rendered = if (preferRussianSearch) prepared.map(::cachedSearchPoster) else prepared
-            firstPhotos?.cancel()
-            if (providerId == "NoodleMagazine") {
-                val upcoming = if (page == 1) prepared.drop(SEARCH_POSTER_COUNT) else prepared
-                ImagePrefetch.warm(upcoming)
-                upcoming.asSequence().filterIsInstance<MovieSearchResponse>()
-                    .filterNot(SearchPosters::confirmed).forEach(::queueHomePoster)
+            val prepared = when {
+                preferRussianSearch -> prepareNoodleSearchPosters(withCachedPosters)
+                page == 1 -> SearchPosters.prepare(
+                    withCachedPosters, coverDeadline, ::repairSearchPoster, ::queueHomePoster, coverBudget,
+                )
+                else -> withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
             }
+            firstPhotos?.cancel()
+            if (preferRussianSearch) prefetchCards(prepared)
             ImagePrefetch.warm(related)
-            val response = newSearchResponseList(distinctListings((rendered + related).filter { isListable(it.url) }), pending != null || canFetch)
+            val response = newSearchResponseList(distinctListings((prepared + related).filter { isListable(it.url) }), pending != null || canFetch)
             if (providerId in recommendFromSearch && prepared.size > 1) {
                 synchronized(searchRecommendations) {
                     for (card in prepared) searchRecommendations[CardKey(card.url, cacheKey.filtered)] = prepared

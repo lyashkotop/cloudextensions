@@ -112,6 +112,42 @@ private class SlowTranslationCatalogue(private val poster: String, override val 
         }
 }
 
+private fun testNoodleSearchPosters(poster: File) = runBlocking {
+    val image = poster.toURI().toString()
+    val source = object : MainAPI(), NoodlePosterSource {
+        override var lang = "ru"
+        override var mainUrl = "https://noodle.example"
+
+        override suspend fun search(query: String, page: Int): SearchResponseList {
+            val ids = when (page) {
+                1 -> 1..12
+                2 -> 13..24
+                else -> IntRange.EMPTY
+            }
+            return newSearchResponseList(ids.map {
+                newMovieSearchResponse("Video $it", "$mainUrl/video/-42_$it/", TvType.NSFW)
+            }, page == 1)
+        }
+
+        override suspend fun load(url: String): LoadResponse =
+            newMovieLoadResponse("Video ${url.substringAfterLast('_').trimEnd('/')}", url, TvType.NSFW, url)
+
+        override suspend fun posterPage(url: String): org.jsoup.nodes.Document = error("Unused")
+        override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String {
+            delay(25)
+            return image
+        }
+    }
+    val provider = ReliableProvider(source, "NoodleMagazine")
+    val first = provider.search("4201", 1)
+    check(first.items.size == 12 && first.hasNext)
+    check(first.items.all { it.posterUrl == image })
+    val second = provider.search("4201", 2)
+    check(second.items.size == 12 && !second.hasNext)
+    check(second.items.all { it.posterUrl == image })
+    check(provider.search("4201", 2).items.all { it.posterUrl == image })
+}
+
 internal fun testSearchPaging() {
     testLiteralCatalogueFallback()
     val poster = File.createTempFile("search-poster", ".png")
@@ -119,6 +155,7 @@ internal fun testSearchPaging() {
         poster.writeBytes(java.util.Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVp0AAAAASUVORK5CYII=",
         ))
+        testNoodleSearchPosters(poster)
         val source = SearchCatalogue(poster.toURI().toString())
         val plugin = ReliableProvider(source)
         runBlocking {

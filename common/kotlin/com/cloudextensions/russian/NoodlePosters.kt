@@ -15,7 +15,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -48,6 +47,7 @@ internal object NoodlePosters {
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
     private val previewPattern = Regex("""(?i)(?:^|[/_ .-])(?:preview|trailer|ads?|preroll)(?:[/_ .-]|$)""")
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
+    private val catalogueHosts = setOf("tyler-brown.com", "hot.tyler-brown.com", "noodlemagazine.com")
 
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
@@ -114,9 +114,8 @@ internal object NoodlePosters {
         url: String, frames: List<StoryboardPosters.Frame>, headers: Map<String, String>,
     ): String? = coroutineScope {
         val results = Channel<String?>(frames.size)
-        val checks = frames.mapIndexed { index, frame ->
+        val checks = frames.map { frame ->
             launch {
-                if (index >= 3) delay(900)
                 for (sheet in imageSources(frame.sheet)) {
                     val requestHeaders = Network.replacementImageHeaders(sheet, url, headers)
                     val cached = RequestLimits.optional(2500) {
@@ -161,7 +160,8 @@ internal object NoodlePosters {
                 val item = tracks.optJSONObject(index) ?: return@entry null
                 if (item.optString("kind") != "thumbnails") return@entry null
                 absolute(base, item.optString("file"))?.toHttpUrlOrNull()?.takeIf {
-                    it.host == baseHost && it.encodedPath.startsWith("/vtt/")
+                    it.isHttps && it.encodedPath.startsWith("/vtt/") &&
+                        (it.host == baseHost || baseHost in catalogueHosts && it.host in catalogueHosts)
                 }?.toString()
             }
         }
@@ -177,14 +177,16 @@ internal object NoodlePosters {
             val height = label.removeSuffix("p").toIntOrNull()
             if (height != null && height !in 1..QualityLinks.MAX_HEIGHT) return@mapNotNull null
             (height ?: Int.MAX_VALUE) to media.toString()
-        }.sortedWith(compareBy<Pair<Int, String>> { (height, _) ->
-            // A 240p keyframe is large enough for a card and fits in a small byte range.
+        }.sortedWith(compareBy<Pair<Int, String>> { (_, url) ->
+            url.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro"
+        }.thenBy { (height, _) ->
+            // A 240p frame is large enough for a card and inexpensive to decode.
             when {
                 height == 240 -> 0
                 height < 240 -> 1
                 else -> 2
             }
-        }.thenBy { it.second.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro" }.thenBy { it.first })
+        }.thenBy { it.first })
             .map { it.second }.distinct().toList()
         return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos.take(3)).also {
             alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
