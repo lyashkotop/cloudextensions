@@ -397,6 +397,23 @@ fun main(args:Array<String>) {
     verify(cursor.contains("from_videos=2")&&cursor.contains("from_albums=2")&&cursor.contains("q=two+words"),"source AJAX cursor preserves search and both page fields")
     val noodleSpec=spec.copy(cards="#list_videos div.item",titleSelector=".title")
     val noMatch=Jsoup.parse("<div class=list_videos><div class=item><a href='/watch/1/' title='Fallback recommendation'>Fallback recommendation</a></div></div>","https://example.org/video/absent")
+    val noodlePosters = object : NoodlePosterSource {
+        override val preferFrameOnPosterMismatch = true
+        override suspend fun posterPage(url: String): org.jsoup.nodes.Document = error("No network in fixture")
+    }
+    val noodleVideo = "https://tyler-brown.com/watch/-120_7"
+    fun rememberNoodleCover(pagePoster: String, playerPoster: String) = noodlePosters.rememberNoodlePosters(
+        noodleVideo, Jsoup.parse(
+            """<meta property="og:image" content="$pagePoster">
+                <script>window.playlist = {"image":"$playerPoster"};</script>""", noodleVideo,
+        ),
+    )
+    rememberNoodleCover("/preview/first/cover.jpg", "/preview/second/cover.jpg")
+    verify(noodlePosters.hasConflictingNoodlePosters(noodleVideo), "Noodle prefers frames when the two published cover URLs differ")
+    rememberNoodleCover("/preview/first/cover.jpg", "https://tyler-brown.com/preview/first/cover.jpg")
+    verify(!noodlePosters.hasConflictingNoodlePosters(noodleVideo), "Noodle resolves relative cover URLs before comparing")
+    rememberNoodleCover("/preview/first/cover.jpg", "")
+    verify(!noodlePosters.hasConflictingNoodlePosters(noodleVideo), "Noodle expects two actual URLs to detect a conflict")
     verify(Metadata.cards(noMatch,noodleSpec).isEmpty(),"Noodle fallback recommendations are not search results")
     val realMatch=Jsoup.parse("<div id=list_videos><div class=item><a href='/watch/2/' title='Source result'>Source result</a></div></div>","https://example.org/video/query")
     verify(Metadata.cards(realMatch,noodleSpec).size==1,"Noodle genuine search block is parsed")

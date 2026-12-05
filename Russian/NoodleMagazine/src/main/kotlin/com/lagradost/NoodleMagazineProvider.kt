@@ -34,7 +34,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
-    override val fastHomeCovers = true
+    override val preferFrameOnPosterMismatch = true
     override var mainUrl="https://tyler-brown.com"
     override var name="Noodle Magazine"
     override var lang="ru"

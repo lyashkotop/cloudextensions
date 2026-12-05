@@ -70,7 +70,7 @@ internal object StoryboardPosters {
 
     private fun destination(video: String): File? {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
-        val key = MessageDigest.getInstance("SHA-256").digest(("midpoint:" + NoodleCatalogue.identity(video)).toByteArray())
+        val key = MessageDigest.getInstance("SHA-256").digest(("cover-policy-v2:" + NoodleCatalogue.identity(video)).toByteArray())
             .joinToString("") { "%02x".format(it) }
         return File(File(cache, "cloudextensions-storyboards"), "$key.jpg")
     }

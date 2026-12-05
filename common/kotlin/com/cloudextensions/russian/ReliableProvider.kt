@@ -568,6 +568,12 @@ class ReliableProvider(
         val rows = coroutineScope {
             result.items.map { row ->
                 async {
+                    if (preferRussianSearch && source is NoodlePosterSource) {
+                        val visible = cards(row.list, expandTitles = false, warmPosters = false).map(::cachedSearchPoster)
+                        val remaining = remainingMillis(deadline) - 500L
+                        val ready = RequestLimits.optional(remaining) { prepareNoodleSearchPosters(visible) } ?: visible.map(::cachedSearchPoster)
+                        return@async row.copy(list = ready)
+                    }
                     if (fastHome) {
                         val catalogue = row.list.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                             .map { normalizeCard(it) }
@@ -1421,7 +1427,9 @@ class ReliableProvider(
                 }
             }
             val available = recommendationCards(key, checked).map(::cachedSearchPoster)
-            if (source is NoodlePosterSource || providerId == "Strip2") {
+            if (preferRussianSearch && source is NoodlePosterSource && !background) {
+                RequestLimits.optional(5_000L) { prepareNoodleSearchPosters(available) } ?: available.map(::cachedSearchPoster)
+            } else if (source is NoodlePosterSource || providerId == "Strip2") {
                 SearchPosters.prepare(available, System.nanoTime() + 950_000_000L, ::repairSearchPoster, ::queuePoster,
                     preserveOrder = providerId == "Strip2")
             } else {
@@ -1442,6 +1450,7 @@ class ReliableProvider(
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
+                    provider is NoodlePosterSource && provider.hasConflictingNoodlePosters(url) -> 5_300L
                     provider is NoodlePosterSource && !background -> 4_800L
                     needsReplacement -> 1_600L
                     else -> EXISTING_POSTER_REPAIR_MS
