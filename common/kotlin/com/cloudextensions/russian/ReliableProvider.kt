@@ -291,6 +291,7 @@ class ReliableProvider(
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
+        providerId == "TubeBDSM" -> 12
         providerId in higherReviewConcurrency -> 8
         providerId == "Ebalka" -> 6
         requiresSearchReview || requiresListingReview -> 6
@@ -323,7 +324,12 @@ class ReliableProvider(
                                     Metadata.tubeOutboundDestination(card.url)?.takeIf { it.isHttps }?.toString()
                                 } else null
                                 reader.homeMetadata(original ?: card.url)
-                            } else if (!home) aggregateCatalogue { reader.searchMetadata(card.url) }
+                            } else if (!home) aggregateCatalogue {
+                                val destination = if (providerId == "TubeBDSM") {
+                                    Metadata.tubeOutboundDestination(card.url)?.takeIf { it.isHttps }?.toString()
+                                } else null
+                                reader.searchMetadata(destination ?: card.url)
+                            }
                             else reader.searchMetadata(card.url)
                             Review(accepts(meta.title, meta.tags + Metadata.cardTags(card.url), meta.description), null, meta.title)
                         } else {
@@ -414,6 +420,7 @@ class ReliableProvider(
                 val target = when {
                     !firstPage || providerId == null -> Int.MAX_VALUE
                     providerId == "BdsmPorn" -> BDSMPORN_FIRST_PAGE_REVIEW_TARGET
+                    providerId == "TubeBDSM" -> 5
                     else -> 6
                 }
                 val accepted = reviewedCards(queue, deadline, early, returnAfter = target).associateBy(::searchKey)
@@ -1110,12 +1117,14 @@ class ReliableProvider(
                     }
                 }
                 val freshBatch = distinctListings(batch.filter { listingKeys(it).none(seen::contains) })
-                val fastDeadline = if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
+                val fastDeadline = if (useFastBudget && providerId == "TubeBDSM" && freshBatch.isNotEmpty()) {
+                    minOf(reviewDeadline, System.nanoTime() + 2_000_000_000L)
+                } else if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
                     minOf(reviewDeadline, maxOf(System.nanoTime() + 250_000_000L, firstPageTarget - 400_000_000L))
                 } else reviewDeadline
                 var checked = prepareSearch(freshBatch, fastDeadline, candidates.reviewRank, early,
                     firstPage = page == 1 && extraDeadline == null)
-                if ((checked.isEmpty() || firstPage && checked.size < SEARCH_PAGE_MINIMUM) &&
+                if ((checked.isEmpty() || providerId != "TubeBDSM" && firstPage && checked.size < SEARCH_PAGE_MINIMUM) &&
                     fastDeadline < reviewDeadline
                 ) {
                     useFastBudget = false
@@ -1151,6 +1160,8 @@ class ReliableProvider(
                     if (key in candidates.categoryKeys) categories += key
                     seen.addAll(listingKeys(card))
                 }
+                // Retain the upstream cursor and unreviewed cards for the next page.
+                if (providerId == "TubeBDSM" && firstPage && cards.isNotEmpty()) break
                 val sparse = firstPage && cards.size < minimum
                 val canFillSparsePage = sparse && (pending != null || canFetch) &&
                     sparseDeadline?.let { remainingMillis(it) > 0 } != false

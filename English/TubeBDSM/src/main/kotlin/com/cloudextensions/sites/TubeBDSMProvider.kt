@@ -22,8 +22,13 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
  override var lang="en"
  override val requiresListingReview = true
  override suspend fun searchRequest(term: String): PageRequest =
-     PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/")
-         .addQueryParameter("q", term).build().toString())
+     PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/a/")
+         .addPathSegment(term).build().toString())
+
+ private fun searchTerm(route: PageRequest): String? {
+  val path = route.url.toHttpUrlOrNull()?.pathSegments?.dropLastWhile(String::isEmpty) ?: return null
+  return path.getOrNull(2)?.takeIf { path.size == 3 && path[0] == "search" && path[1] == "a" }
+ }
 
  override fun isSearchResult(document: Document, route: PageRequest): Boolean {
   val actual = document.baseUri().toHttpUrlOrNull() ?: return false
@@ -42,8 +47,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   return count?.replace(Regex("[^0-9]"), "")?.toLongOrNull()?.let { it > 0 } == true
  }
  override fun acceptsCategoryRedirect(route: PageRequest, document: Document): Boolean {
-  val requested = route.url.toHttpUrlOrNull() ?: return false
-  if (requested.encodedPath.trimEnd('/') != "/search" || requested.queryParameter("q").isNullOrBlank()) return false
+  if (searchTerm(route).isNullOrBlank()) return false
   val actual = document.baseUri().toHttpUrlOrNull() ?: return false
   val parts = actual.pathSegments.filter(String::isNotBlank)
   val category = parts.getOrNull(parts.lastIndex - 1)
@@ -53,7 +57,7 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   if (!acceptsCategoryRedirect(route, document)) return false
   val requested = route.url.toHttpUrlOrNull() ?: return false
   val actual = document.baseUri().toHttpUrlOrNull() ?: return false
-  val query = requested.queryParameter("q")?.trim()?.replace(Regex("\\s+"), "-") ?: return false
+  val query = searchTerm(route)?.trim()?.replace(Regex("\\s+"), "-") ?: return false
   return actual.host == requested.host && actual.pathSegments.lastOrNull { it.isNotBlank() }.equals(query, true)
  }
  private fun russian(request: PageRequest) =
