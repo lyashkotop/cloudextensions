@@ -99,6 +99,8 @@ class ReliableProvider(
     override val vpnStatus get()=source.vpnStatus
     private val titleLanguage get() = (source as? SearchPolicy)?.preferredTitleLanguage.orEmpty()
     private val preferRussianSearch get() = providerId == "NoodleMagazine"
+    override val searchTimeoutMs: Long? get() = if (providerId == "TubeBDSM") 32_000L else source.searchTimeoutMs
+    private val searchBudgetMs get() = if (providerId == "TubeBDSM") 30_000L else LISTING_TIMEOUT_MS
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
@@ -839,13 +841,15 @@ class ReliableProvider(
         query: String, history: SearchHistory, onListing: (SearchResponseList, Boolean) -> Unit,
     ): FirstSearchBatch {
         val original = CompletableDeferred<SearchResponseList>()
+        val translated = CompletableDeferred<SearchResponseList>()
         val forwardListings = java.util.concurrent.atomic.AtomicBoolean(true)
         val combined = searchCompletion.async {
             val branch = SearchHistory()
-            val response = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
+            val response = RequestLimits.required("Поиск", searchBudgetMs) {
                 combinedSearch(query, 1, branch) { listing, isOriginal ->
                     if (forwardListings.get()) onListing(listing, isOriginal)
                     if (isOriginal) original.complete(listing)
+                    else if (listing.items.isNotEmpty()) translated.complete(listing)
                 }
             }
             CompletedFirstSearch(response, branch)
@@ -863,12 +867,13 @@ class ReliableProvider(
             val (ready, full) = select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
                 combined.onAwait { null to it }
                 original.onAwait { it to null }
+                if (providerId == "TubeBDSM") translated.onAwait { it to null }
             }
             if (full != null) return FirstSearchBatch(mergeFirstSearch(history, full))
             val eligible = ready?.items.orEmpty().asSequence()
                 .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                 .distinctBy(::searchKey).take(SEARCH_PAGE_MINIMUM).count()
-            if (eligible < SEARCH_PAGE_MINIMUM) {
+            if (eligible < (if (providerId == "TubeBDSM") 1 else SEARCH_PAGE_MINIMUM)) {
                 return FirstSearchBatch(mergeFirstSearch(history, combined.await()))
             }
 
@@ -916,7 +921,7 @@ class ReliableProvider(
             if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
             else SearchHistory().also { searchHistory[cacheKey] = it }
         }
-        val current = RequestLimits.required("Поиск", LISTING_TIMEOUT_MS + BDSMPORN_RELATED_RESERVE_MS) {
+        val current = RequestLimits.required("Поиск", searchBudgetMs + BDSMPORN_RELATED_RESERVE_MS) {
             history.mutex.withLock {
                 if (page <= history.latestPage && history.pages[page] == null) null
                 else searchPage(query, page, cacheKey, history)
@@ -925,7 +930,7 @@ class ReliableProvider(
         if (current != null) return current
 
         // Replay an old page without changing the cursor the active feed uses to scroll forward.
-        return RequestLimits.required("Поиск", LISTING_TIMEOUT_MS) {
+        return RequestLimits.required("Поиск", searchBudgetMs) {
             val replay = SearchHistory()
             var result = newSearchResponseList(emptyList(), false)
             for (number in 1..page) {
@@ -939,10 +944,10 @@ class ReliableProvider(
     private suspend fun searchPage(
         query: String, page: Int, cacheKey: SearchCacheKey, history: SearchHistory,
     ): SearchResponseList = RequestLimits.required(
-        "Поиск", LISTING_TIMEOUT_MS + if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
+        "Поиск", searchBudgetMs + if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
     ) {
         val started = System.nanoTime()
-        val listingDeadline = started + LISTING_TIMEOUT_MS * 1_000_000L
+        val listingDeadline = started + searchBudgetMs * 1_000_000L
         val firstPageTarget = started + FIRST_PAGE_TARGET_MS * 1_000_000L
         val sparseBDSM = page == 1 && providerId == "BdsmPorn"
         val firstPage = page == 1
@@ -1107,7 +1112,7 @@ class ReliableProvider(
                     useFastBudget = false
                     checked = prepareSearch(freshBatch, reviewDeadline, candidates.reviewRank, early, firstPage = true)
                 }
-                if (!completeBatch && (checked.isEmpty() || cards.size + checked.size < minimum)) {
+                if (!completeBatch && (checked.isEmpty() || providerId != "TubeBDSM" && cards.size + checked.size < minimum)) {
                     useFastBudget = false
                     if (checked.isEmpty()) deadline = null
                     cards += checked

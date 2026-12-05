@@ -17,6 +17,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -147,14 +148,31 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val document = RequestLimits.optional(3_600) {
             cataloguePage(request.copy(url = latest.toString()), latest)
         } ?: return null
-        SearchListingEvidence.literalCatalogueResult(document, spec, url.toString(), term)?.let { return it }
-        val next = document.selectFirst("a.pagination__item.next[href]")?.absUrl("href")?.toHttpUrlOrNull()
-            ?.takeIf { it.host == latest.host && it.encodedPath == "${LATEST_PATH}2/" && it.query == null }
-            ?: return null
-        val second = RequestLimits.optional(1_600) {
-            cataloguePage(request.copy(url = next.toString()), next)
-        } ?: return null
-        return SearchListingEvidence.literalCatalogueResult(second, spec, url.toString(), term)
+        val actual = document.baseUri().toHttpUrlOrNull() ?: return null
+        val routes = document.select("a.pagination__item[href]").mapNotNull { link ->
+            link.absUrl("href").toHttpUrlOrNull()?.takeIf { address ->
+                address.host == actual.host && address.query == null &&
+                    address.pathSegments.firstOrNull() == "latest-videos" &&
+                    (address.pathSegments.getOrNull(1)?.toIntOrNull() ?: 0) in 2..6
+            }
+        }.distinct().sortedBy { it.pathSegments[1].toInt() }
+        val pages = coroutineScope {
+            routes.map { address ->
+                async {
+                    RequestLimits.optional(2_200) {
+                        Network.cataloguePage(request.copy(url = address.toString()), actual.toString())
+                            .takeIf { it.baseUri().toHttpUrlOrNull() == address }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val matches = (listOf(document) + pages).mapNotNull {
+            SearchListingEvidence.literalCatalogueResult(it, spec, url.toString(), term)
+        }
+        val result = matches.firstOrNull() ?: return null
+        val grid = result.selectFirst(spec.searchContainer) ?: return null
+        for (page in matches.drop(1)) page.select(spec.cards).forEach(grid::appendChild)
+        return result
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
