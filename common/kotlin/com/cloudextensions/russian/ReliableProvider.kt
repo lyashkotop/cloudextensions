@@ -867,19 +867,28 @@ class ReliableProvider(
             val (ready, full) = select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
                 combined.onAwait { null to it }
                 original.onAwait { it to null }
-                if (providerId == "TubeBDSM") translated.onAwait { it to null }
             }
             if (full != null) return FirstSearchBatch(mergeFirstSearch(history, full))
             val eligible = ready?.items.orEmpty().asSequence()
                 .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                 .distinctBy(::searchKey).take(SEARCH_PAGE_MINIMUM).count()
-            if (eligible < (if (providerId == "TubeBDSM") 1 else SEARCH_PAGE_MINIMUM)) {
-                return FirstSearchBatch(mergeFirstSearch(history, combined.await()))
+            val preview = when {
+                providerId == "TubeBDSM" && eligible == 0 -> {
+                    val (alternative, completed) = select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
+                        combined.onAwait { null to it }
+                        translated.onAwait { it to null }
+                    }
+                    if (completed != null) return FirstSearchBatch(mergeFirstSearch(history, completed))
+                    checkNotNull(alternative)
+                }
+                providerId != "TubeBDSM" && eligible < SEARCH_PAGE_MINIMUM ->
+                    return FirstSearchBatch(mergeFirstSearch(history, combined.await()))
+                else -> checkNotNull(ready)
             }
 
             history.pendingFirst = combined
             keepRunning = true
-            return FirstSearchBatch(checkNotNull(ready), complete = false)
+            return FirstSearchBatch(preview, complete = false)
         } finally {
             forwardListings.set(false)
             if (!keepRunning) combined.cancel()
