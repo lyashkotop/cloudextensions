@@ -73,7 +73,17 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 refreshPermits.withPermit {
                     val next = (1..9).filter { it != shown }.random()
                     val cards = RequestLimits.optional(8000) { homeCards(section, next) }
-                    if (!cards.isNullOrEmpty()) cache.write(section, next, reviewHomeCards(cards, 2000))
+                    if (!cards.isNullOrEmpty()) {
+                        val reviewed = reviewHomeCards(cards, 2000)
+                        cache.write(section, next, reviewed)
+                        coroutineScope {
+                            reviewed.take(4).map { card -> async {
+                                RequestLimits.optional(4_500L) {
+                                    resolvePoster(card.url, card.poster, Network.headers(referer(card.url)))
+                                }
+                            } }.awaitAll()
+                        }
+                    }
                 }
             } finally {
                 refreshing.remove(section)
