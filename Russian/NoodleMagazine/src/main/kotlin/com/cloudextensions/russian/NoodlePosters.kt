@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object NoodlePosters {
+    private const val IMAGE_PROXY = "img.pvvstream.pro"
     private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, List<String>>>(256))
     private val wrappedListingImages = Collections.synchronizedMap(BoundedMap<String, String>(512))
     // The image proxy includes the upstream image host and path in the preview URL.
@@ -73,7 +74,7 @@ internal object NoodlePosters {
 
     private fun originalImage(poster: String): String? {
         val uri = try { URI(poster) } catch (_: java.net.URISyntaxException) { return null }
-        if (uri.host != "img.pvvstream.pro") return null
+        if (uri.host != IMAGE_PROXY) return null
         val match = wrappedPreview.matchEntire(uri.rawPath.orEmpty()) ?: return null
         val (host, path) = match.destructured
         val query = uri.rawQuery?.let { "?$it" }.orEmpty()
@@ -121,11 +122,11 @@ internal object NoodlePosters {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
         }?.second
         val tried = mutableSetOf<String>()
-        var slowOriginal: String? = null
-        suspend fun verified(candidates: List<String>, timeout: Long = 1200): String? = coroutineScope {
-            val sources = candidates.associateWith(::imageSources)
-            val originals = sources.flatMap { (image, options) -> options.filter { it != image } }.toSet()
-            val images = sources.values.flatten().distinct().filterNot(tried::contains).take(5)
+        var pendingDirect: String? = null
+        suspend fun verified(candidates: List<String>, timeout: Long): String? = coroutineScope {
+            val images = candidates.flatMap(::imageSources).distinct().filterNot(tried::contains)
+                .sortedBy(::isProxy).take(5)
+            val pending = mutableSetOf<String>()
             val results = Channel<Pair<String, Boolean?>>(images.size)
             val checks = images.map { image ->
                 tried += image
@@ -138,10 +139,9 @@ internal object NoodlePosters {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
                     if (available == true) return@coroutineScope NoodleCoverCache.cached(url) ?: image
-                    if (available == null && image in originals) {
-                        if (slowOriginal == null) slowOriginal = image
-                    }
+                    if (available == null && !isProxy(image)) pending += image
                 }
+                if (pendingDirect == null) pendingDirect = images.firstOrNull(pending::contains)
                 null
             } finally {
                 checks.forEach { it.cancel() }
@@ -165,6 +165,8 @@ internal object NoodlePosters {
             if (image != null) return image
             candidates
         }
-        return verified(declared.orEmpty(), 850) ?: slowOriginal ?: poster
+        return verified(declared.orEmpty(), 850) ?: pendingDirect ?: listingImage(poster)
     }
+
+    private fun isProxy(image: String): Boolean = image.toHttpUrlOrNull()?.host == IMAGE_PROXY
 }
