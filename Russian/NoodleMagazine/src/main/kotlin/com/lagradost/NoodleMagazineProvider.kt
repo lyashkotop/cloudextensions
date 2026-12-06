@@ -151,6 +151,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     homeDetailPermits.withPermit { document(PageRequest(card.url, allowNotFound = true)) }
                 } ?: return@async card to false
                 if (page.attr("data-response-code") in setOf("404", "410")) return@async null
+                rememberNoodlePosters(card.url, page)
                 val detail = Metadata.detail(page, spec)
                 if (detail.title.isBlank()) return@async card to false
                 val tags = (card.tags + detail.tags).distinct()

@@ -62,7 +62,7 @@ internal object NoodlePosters {
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
                     try {
                         with(NoodleCoverCache) {
-                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap) }
+                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes) }
                         }
                     } finally { bitmap.recycle() }
                 }
@@ -99,7 +99,7 @@ internal object NoodlePosters {
         val structured = if (thumbnail is JSONArray) {
             (0 until thumbnail.length()).map { thumbnail.opt(it) }
         } else listOf(thumbnail)
-        val images = structured.mapNotNull {
+        val images = playlists.map { it.optString("image") } + structured.mapNotNull {
             when (it) {
                 is String -> it
                 is JSONObject -> it.optString("url").ifBlank { it.optString("contentUrl") }
@@ -107,7 +107,7 @@ internal object NoodlePosters {
             }
         } + page.select("meta[property=og:image], meta[property=og:image:secure_url], meta[name=twitter:image], link[rel=image_src], video[poster]").map {
             it.attr("content").ifBlank { it.attr("href").ifBlank { it.attr("poster") } }
-        } + playlists.map { it.optString("image") }
+        }
         val base = page.baseUri().ifBlank { url }
         return images.mapNotNull { Metadata.imageUrl(base, it) }.distinct().also {
             alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
@@ -123,7 +123,7 @@ internal object NoodlePosters {
         }?.second
         val tried = mutableSetOf<String>()
         var pendingDirect: String? = null
-        suspend fun verified(candidates: List<String>, timeout: Long): String? = coroutineScope {
+        suspend fun verified(candidates: List<String>, timeout: Long, cacheOriginal: Boolean): String? = coroutineScope {
             val images = candidates.flatMap(::imageSources).distinct().filterNot(tried::contains)
                 .sortedBy(::isProxy).take(5)
             val pending = mutableSetOf<String>()
@@ -132,7 +132,7 @@ internal object NoodlePosters {
                 tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
-                    results.send(image to usableImage(image, requestHeaders, timeout, video = url))
+                    results.send(image to usableImage(image, requestHeaders, timeout, video = url.takeIf { cacheOriginal }))
                 }
             }
             try {
@@ -147,25 +147,28 @@ internal object NoodlePosters {
                 checks.forEach { it.cancel() }
             }
         }
-        // Keep the listing size when it works. Check the alternatives together so a slow CDN
-        // cannot consume the entire budget before a valid cover is tried.
-        val quickCheck = fastHome && poster != null && imageSources(poster).size == 1 && saved == null
-        val declared = coroutineScope {
-            val detail = if (saved == null && !quickCheck) async {
-                RequestLimits.optional(2800) { remember(url, source.posterPage(url)) }
-            } else null
-            verified(listOfNotNull(poster) + saved.orEmpty(), if (quickCheck) 700 else 900)?.let {
-                detail?.cancel()
-                return@coroutineScope it to saved
-            }
-            null to (saved ?: detail?.await() ?: if (quickCheck) RequestLimits.optional(1800) {
-                remember(url, source.posterPage(url))
-            } else null)
-        }.let { (image, candidates) ->
-            if (image != null) return image
-            candidates
+        suspend fun detailImages(timeout: Long) = saved ?: RequestLimits.optional(timeout) {
+            remember(url, source.posterPage(url))
+        }.orEmpty()
+
+        if (!fastHome) {
+            val declared = detailImages(2300)
+            return verified(declared, 1500, cacheOriginal = true)
+                ?: verified(listOfNotNull(poster), 1100, cacheOriginal = false)
+                ?: pendingDirect ?: listingImage(poster)
         }
-        return verified(declared.orEmpty(), 850) ?: pendingDirect ?: listingImage(poster)
+
+        // Keep the fast catalogue image on the home page and probe detail only as a fallback.
+        val quickCheck = poster != null && imageSources(poster).size == 1 && saved == null
+        return coroutineScope {
+            val detail = if (saved == null && !quickCheck) async { detailImages(2300) } else null
+            verified(listOfNotNull(poster), if (quickCheck) 700 else 900, cacheOriginal = false)?.let {
+                detail?.cancel()
+                return@coroutineScope it
+            }
+            verified(detail?.await() ?: detailImages(1800), 1100, cacheOriginal = true)
+                ?: pendingDirect ?: listingImage(poster)
+        }
     }
 
     private fun isProxy(image: String): Boolean = image.toHttpUrlOrNull()?.host == IMAGE_PROXY

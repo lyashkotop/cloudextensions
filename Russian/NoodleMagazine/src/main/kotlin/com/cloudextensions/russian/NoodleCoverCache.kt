@@ -17,23 +17,22 @@ internal object NoodleCoverCache {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
         val key = MessageDigest.getInstance("SHA-256").digest(NoodleCatalogue.identity(video).toByteArray())
             .joinToString("") { "%02x".format(it) }
-        return File(File(cache, "cloudextensions-noodle-covers"), "$key.jpg")
+        return File(File(cache, "cloudextensions-noodle-original-covers"), "$key.jpg")
     }
 
-    fun saveCover(video: String, bitmap: Bitmap): String? = destination(video)?.let { saveBitmap(it, bitmap) }
-
-    private fun saveBitmap(destination: File, bitmap: Bitmap): String? {
-        val folder = destination.parentFile ?: return null
-        if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return null
+    fun saveCover(video: String, jpeg: ByteArray) {
+        if (jpeg.size < 3 || jpeg[0] != 0xff.toByte() || jpeg[1] != 0xd8.toByte() || jpeg[2] != 0xff.toByte()) return
+        val destination = destination(video) ?: return
+        val folder = destination.parentFile ?: return
+        if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return
         val temp = File.createTempFile("poster-", ".tmp", folder)
         try {
-            if (!temp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 86, it) }) return null
-            if (!temp.renameTo(destination)) return null
+            temp.writeBytes(jpeg)
             synchronized(cleanup) {
+                if (destination.isFile || !temp.renameTo(destination)) return
                 val posters = folder.listFiles { file -> file.extension == "jpg" && file != destination }.orEmpty()
                 posters.sortedByDescending { it.lastModified() }.drop(MAX_CACHED_POSTERS - 1).forEach { it.delete() }
             }
-            return destination.posterUrl()
         } finally {
             temp.delete()
         }
