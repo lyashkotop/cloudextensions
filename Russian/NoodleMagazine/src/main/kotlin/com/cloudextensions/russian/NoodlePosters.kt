@@ -12,6 +12,7 @@ import org.jsoup.nodes.Document
 import java.net.URI
 import java.util.Collections
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -100,8 +101,23 @@ internal object NoodlePosters {
         return imageSources(image).first().also { preferred -> wrappedListingImages[preferred] = image }
     }
 
-    fun hasDirectThumbnail(image: String?): Boolean = image != null &&
-        (originalImage(image) != null || wrappedListingImages.containsKey(image))
+    fun homeListingImage(url: String, poster: String?): String? {
+        val listing = listingImage(poster)
+        val declared = remembered(url).orEmpty()
+        // Some listing images use the site's CDN while the player supplies a direct image host.
+        return if (listing != null && hasDirectThumbnail(poster)) listing else {
+            declared.firstNotNullOfOrNull { if (hasDirectThumbnail(it)) listingImage(it) else null }
+                ?: listing ?: declared.firstNotNullOfOrNull(::listingImage)
+        }
+    }
+
+    fun hasDirectThumbnail(image: String?): Boolean {
+        if (image == null) return false
+        val host = image.toHttpUrlOrNull()?.host
+        return originalImage(image) != null || wrappedListingImages.containsKey(image) ||
+            host?.endsWith(".vkuserphoto.ru") == true || host?.let(legacyVkHost::matches) == true ||
+            host == "i.mycdn.me" || host == "iv.okcdn.ru"
+    }
 
     private fun imageSources(image: String): List<String> {
         val original = originalImage(image) ?: image
@@ -131,14 +147,16 @@ internal object NoodlePosters {
         }
     }
 
+    private fun remembered(url: String) = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
+        System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
+    }?.second
+
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
         NoodleCoverCache.cached(url, home = fastHome)?.let { return it }
         if (poster?.startsWith("file:") == true) return poster
-        val saved = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
-            System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
-        }?.second
+        val saved = remembered(url)
         val tried = mutableSetOf<String>()
         var pendingDirect: String? = null
         suspend fun verified(candidates: List<String>, timeout: Long, cacheOriginal: Boolean): String? = coroutineScope {
@@ -177,11 +195,15 @@ internal object NoodlePosters {
                 ?: pendingDirect ?: listingImage(poster)
         }
 
-        // Start with the small listing image to leave catalogue connections free for the home rows.
-        val listingBudget = if (poster != null && imageSources(poster).any(::isProxy)) 1800L else 650L
-        return verified(listOfNotNull(poster), listingBudget, cacheOriginal = false)
-            ?: verified(detailImages(1700), 1100, cacheOriginal = true)
-            ?: pendingDirect ?: listingImage(poster)
+        return coroutineScope {
+            val detail = if (saved == null && !hasDirectThumbnail(poster)) async { detailImages(2200) } else null
+            verified(listOfNotNull(poster), 1900, cacheOriginal = false)?.let {
+                detail?.cancel()
+                return@coroutineScope it
+            }
+            val declared = detail?.await() ?: detailImages(1700)
+            verified(declared, 1500, cacheOriginal = true) ?: pendingDirect ?: homeListingImage(url, poster)
+        }
     }
 
     private fun isProxy(image: String): Boolean = image.toHttpUrlOrNull()?.host == IMAGE_PROXY

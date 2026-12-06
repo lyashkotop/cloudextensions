@@ -71,7 +71,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homeCoverDownloads = ConcurrentHashMap<String, Deferred<Unit>>()
     private data class PreparedHomePage(val number: Int, val cards: Deferred<List<VideoCard>?>)
     private val homeLookAhead = ConcurrentHashMap<String, PreparedHomePage>()
-    private val pendingHomeCards = ConcurrentHashMap<String, List<VideoCard>>()
 
     private fun coverDownload(card: VideoCard): Deferred<Unit>? {
         if (NoodleCoverCache.cached(card.url, home = true) != null) return null
@@ -81,9 +80,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val permits = if (NoodlePosters.hasDirectThumbnail(card.poster)) homeDirectCoverPermits else homeCoverPermits
                 permits.withPermit {
                     NoodlePosters.importHomeThumbnail(card.url, card.poster)
-                    val poster = NoodlePosters.listingImage(card.poster)
-                    RequestLimits.optional(5000) {
-                        resolveHomePoster(card.url, poster, Network.headers(referer(card.url)))
+                    val poster = NoodlePosters.homeListingImage(card.url, card.poster)
+                    val headers = Network.imageHeaders(poster, referer(card.url))
+                    if (NoodleCoverCache.cached(card.url, home = true) == null) {
+                        ImagePrefetch.warm(poster, headers)
+                        RequestLimits.optional(4800) { resolveHomePoster(card.url, poster, headers) }
                     }
                 }
                 Unit
@@ -95,7 +96,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private fun warmHomeCovers(cards: List<VideoCard>): Deferred<Unit>? {
         if (homeCache == null || cards.isEmpty()) return null
-        val ordered = cards.sortedByDescending { NoodlePosters.hasDirectThumbnail(it.poster) }
+        val ordered = cards.take(6) + cards.drop(6).sortedByDescending { NoodlePosters.hasDirectThumbnail(it.poster) }
         return refreshScope.async {
             for (batch in ordered.chunked(8)) batch.mapNotNull(::coverDownload).awaitAll()
         }
@@ -115,36 +116,21 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         homeLookAhead[section] = PreparedHomePage(number, prepared)
     }
 
-    private suspend fun readyHomeResponses(
-        section: String, cards: List<VideoCard>, fromSnapshot: Boolean = false,
-    ): List<SearchResponse> {
-        val candidates = (pendingHomeCards[section].orEmpty() + cards)
-            .distinctBy { NoodleCatalogue.identity(it.url) }.filter(::allowsHomeCard)
-        val downloads = warmHomeCovers(candidates)
-        val target = minOf(if (fromSnapshot) 1 else 6, candidates.size)
-        fun enoughReady() = candidates.asSequence().filter {
-            NoodleCoverCache.cached(it.url, home = true) != null
-        }.take(target).count() >= target
-        withTimeoutOrNull(2500) {
-            while (downloads?.isCompleted == false && !enoughReady()) delay(125)
-        }
-
+    private fun homeResponses(cards: List<VideoCard>): List<SearchResponse> {
+        val candidates = cards.filter(::allowsHomeCard)
+        warmHomeCovers(candidates)
         val markedAt = System.nanoTime()
-        val pending = mutableListOf<VideoCard>()
-        val ready = candidates.mapNotNull { card ->
-            val poster = NoodleCoverCache.cached(card.url, home = true)
-            if (poster == null) {
-                pending += card
-                return@mapNotNull null
-            }
+        val responses = candidates.map { card ->
+            val local = NoodleCoverCache.cached(card.url, home = true)
+            val poster = local ?: NoodlePosters.homeListingImage(card.url, card.poster)
             recentHomeCards[NoodleCatalogue.identity(card.url)] = markedAt
             newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
                 posterUrl = poster
-                posterHeaders = emptyMap()
+                posterHeaders = if (local != null) emptyMap() else Network.imageHeaders(poster, referer(card.url))
             }
         }
-        pendingHomeCards[section] = pending.takeLast(96)
-        return ready
+        val (ready, pending) = responses.partition { it.posterUrl?.startsWith("file:") == true }
+        return ready + pending
     }
 
     // Prepare a different page for the next visit without changing the current scroll order.
@@ -202,7 +188,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         if (page < 1 || section == null) return newHomePageResponse(emptyList(), false)
         var sourceHasMore = false
         val cards = homePages.page(section.data, page) {
-            if (page == 1) pendingHomeCards.remove(section.data)
             val cached = if (page == 1) homeCache?.read(section.data) else null
             if (cached != null) {
                 homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
@@ -210,7 +195,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val visible = cached.cards.filter(::allowsHomeCard)
                 sourceHasMore = cached.cards.isNotEmpty()
                 prepareNextScrollPage(section.data, homeOrders[section.data]?.getOrNull(1) ?: 2)
-                return@page readyHomeResponses(section.data, visible, fromSnapshot = true)
+                return@page homeResponses(visible)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
                 if (page != 1 && previous != null) previous
@@ -229,7 +214,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 }
                 val listed = cachedPage ?: homeCards(section.data, sourcePage)
                 sourceHasMore = listed.isNotEmpty()
-                val ready = readyHomeResponses(section.data, listed)
+                val ready = homeResponses(listed)
                 if (listed.isNotEmpty()) prepareNextScrollPage(section.data, order.getOrNull(page) ?: page + 1)
                 return@page ready
             }
@@ -245,7 +230,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     prepareNextVisit(section.data, shownPage)
                 }
             }
-            readyHomeResponses(section.data, reviewed)
+            homeResponses(reviewed)
         }
         return newHomePageResponse(section.name, cards, sourceHasMore || cards.isNotEmpty())
     }
