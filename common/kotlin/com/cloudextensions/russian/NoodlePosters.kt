@@ -223,6 +223,13 @@ internal object NoodlePosters {
     ): String? {
         fun cachedCover() = if (fastHome) StoryboardPosters.cachedHome(url) else StoryboardPosters.cached(url)
         cachedCover()?.let { return it }
+        val listing = if (fastHome) listingImage(poster) else null
+        if (listing != null) {
+            val listingHeaders = if (listing == poster) headers else Network.replacementImageHeaders(listing, url, headers)
+            if (usableImage(listing, listingHeaders, timeout = 1_200L, video = url, home = true) == true) {
+                return cachedCover() ?: listing
+            }
+        }
         val canGenerateFrame = ImagePrefetch.cacheDirectory() != null
         val comparePosters = !fastHome && source.preferFrameOnPosterMismatch && canGenerateFrame
         val saved = candidates(url) ?: if (comparePosters) {
@@ -232,7 +239,7 @@ internal object NoodlePosters {
         if (frameFirst != null) {
             fromPlayer(url, frameFirst, headers, source.posterPlaybackReferer)?.let { return it }
         }
-        val tried = mutableSetOf<String>()
+        val tried = listOfNotNull(listing).toMutableSet()
         var slowOriginal: String? = null
         suspend fun verified(candidates: List<String>, timeout: Long = 1200): String? = coroutineScope {
             val sources = candidates.associateWith(::imageSources)
