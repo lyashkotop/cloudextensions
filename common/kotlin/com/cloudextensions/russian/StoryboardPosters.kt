@@ -66,16 +66,21 @@ internal object StoryboardPosters {
     fun cached(video: String): String? = destination(video)?.takeIf { it.isFile && it.length() > 0 }
         ?.posterUrl()
 
+    fun cachedHome(video: String): String? = cached(video)
+        ?: destination(video, home = true)?.takeIf { it.isFile && it.length() > 0 }?.posterUrl()
+
     private fun File.posterUrl() = toURI().toASCIIString().replaceFirst("file:/", "file:///")
 
-    private fun destination(video: String): File? {
+    private fun destination(video: String, home: Boolean = false): File? {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
-        val key = MessageDigest.getInstance("SHA-256").digest(("cover-policy-v2:" + NoodleCatalogue.identity(video)).toByteArray())
+        val prefix = if (home) "midpoint:" else "cover-policy-v2:"
+        val key = MessageDigest.getInstance("SHA-256").digest((prefix + NoodleCatalogue.identity(video)).toByteArray())
             .joinToString("") { "%02x".format(it) }
         return File(File(cache, "cloudextensions-storyboards"), "$key.jpg")
     }
 
-    fun saveCover(video: String, bitmap: Bitmap): String? = destination(video)?.let { saveBitmap(it, bitmap) }
+    fun saveCover(video: String, bitmap: Bitmap, home: Boolean = false): String? =
+        destination(video, home)?.let { saveBitmap(it, bitmap) }
 
     suspend fun fingerprint(video: String, poster: String?): String? = withContext(Dispatchers.IO) {
         val file = destination(video)?.takeIf { it.posterUrl() == poster && it.isFile } ?: return@withContext null

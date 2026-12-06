@@ -79,7 +79,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                         coroutineScope {
                             reviewed.take(4).map { card -> async {
                                 RequestLimits.optional(4_500L) {
-                                    resolvePoster(card.url, card.poster, Network.headers(referer(card.url)))
+                                    resolveHomePoster(card.url, card.poster, Network.headers(referer(card.url)))
                                 }
                             } }.awaitAll()
                         }

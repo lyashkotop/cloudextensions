@@ -22,14 +22,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 interface NoodlePosterSource : PosterSource {
     override val posterTimeoutMs: Long get() = 5300
     val posterPlaybackReferer: String get() = ""
-    val fastHomeCovers: Boolean get() = false
     val preferFrameOnPosterMismatch: Boolean get() = false
 
     fun hasConflictingNoodlePosters(url: String): Boolean =
         preferFrameOnPosterMismatch && NoodlePosters.candidates(url)?.conflictingPosters == true
     override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
-        if (fastHomeCovers) NoodlePosters.resolve(this, url, poster, headers, fastHome = true)
-        else resolvePoster(url, poster, headers)
+        NoodlePosters.resolve(this, url, poster, headers, fastHome = true)
 
     suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList? = null
 
@@ -71,12 +69,14 @@ internal object NoodlePosters {
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
-    suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null): Boolean? {
+    suspend fun usableImage(
+        url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null, home: Boolean = false,
+    ): Boolean? {
         // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
-        }?.second?.takeIf { !it || video == null || StoryboardPosters.cached(video) != null }
+        }?.second?.takeIf { !it || video == null || (if (home) StoryboardPosters.cachedHome(video) else StoryboardPosters.cached(video)) != null }
         cached()?.let { return it }
         return coverChecks.withPermit {
             cached()?.let { return@withPermit it }
@@ -98,7 +98,7 @@ internal object NoodlePosters {
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
                     try {
                         with(StoryboardPosters) {
-                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap) }
+                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap, home) }
                         }
                     } finally { bitmap.recycle() }
                 }
@@ -221,9 +221,10 @@ internal object NoodlePosters {
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
-        StoryboardPosters.cached(url)?.let { return it }
+        fun cachedCover() = if (fastHome) StoryboardPosters.cachedHome(url) else StoryboardPosters.cached(url)
+        cachedCover()?.let { return it }
         val canGenerateFrame = ImagePrefetch.cacheDirectory() != null
-        val comparePosters = source.preferFrameOnPosterMismatch && canGenerateFrame
+        val comparePosters = !fastHome && source.preferFrameOnPosterMismatch && canGenerateFrame
         val saved = candidates(url) ?: if (comparePosters) {
             RequestLimits.optional(2_800L) { remember(url, source.posterPage(url)) }
         } else null
@@ -242,13 +243,13 @@ internal object NoodlePosters {
                 tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
-                    results.send(image to usableImage(image, requestHeaders, timeout, video = url.takeUnless { frameFirst != null }))
+                    results.send(image to usableImage(image, requestHeaders, timeout, video = url.takeUnless { frameFirst != null }, home = fastHome))
                 }
             }
             try {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
-                    if (available == true) return@coroutineScope StoryboardPosters.cached(url) ?: image
+                    if (available == true) return@coroutineScope cachedCover() ?: image
                     if (available == null && image in originals) {
                         if (slowOriginal == null) slowOriginal = image
                     }

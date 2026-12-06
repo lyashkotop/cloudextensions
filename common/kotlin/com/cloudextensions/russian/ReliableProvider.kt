@@ -54,7 +54,7 @@ private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
 private const val LISTING_TIMEOUT_MS = 22_000L
-private const val NOODLE_HOME_COVER_BUDGET_MS = 950L
+private const val NOODLE_HOME_COVER_BUDGET_MS = 1_800L
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2",
@@ -559,7 +559,7 @@ class ReliableProvider(
         if (quickHomepage) return@required browseHome(page, request)
         val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val fastDomashka = providerId == "Domashka"
-        val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
+        val fastHome = fastDomashka
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
         val lookAhead = if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
         val result = randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
@@ -570,9 +570,22 @@ class ReliableProvider(
             result.items.map { row ->
                 async {
                     if (preferRussianSearch && source is NoodlePosterSource) {
-                        val visible = cards(row.list, expandTitles = false, warmPosters = false).map(::cachedSearchPoster)
+                        val visible = cards(row.list, expandTitles = false, warmPosters = false)
                         val budget = minOf(NOODLE_HOME_COVER_BUDGET_MS, remainingMillis(deadline) - 500L)
-                        val ready = SearchPosters.prepareAll(visible, budget, ::repairSearchPoster).map(::cachedSearchPoster)
+                        val ready = SearchPosters.prepareAll(visible, budget) { card ->
+                            val resolved = cachedSearchPoster(card) as? MovieSearchResponse ?: card
+                            val headers = resolved.posterHeaders.orEmpty()
+                            val poster = Network.catalogue { source.resolveHomePoster(resolved.url, resolved.posterUrl, headers) }
+                            if (poster == null) resolved else resolved.copy(
+                                posterUrl = poster, posterHeaders = resolvedPosterHeaders(poster, card.url, headers),
+                            )
+                        }.map { card ->
+                            if (card is MovieSearchResponse) {
+                                val cached = StoryboardPosters.cachedHome(card.url)
+                                if (cached != null) card.copy(posterUrl = cached, posterHeaders = emptyMap())
+                                else cachedSearchPoster(card)
+                            } else card
+                        }
                         ready.filterIsInstance<MovieSearchResponse>()
                             .filterNot { it.posterUrl?.startsWith("file:") == true }
                             .forEach(::queuePoster)
