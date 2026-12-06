@@ -41,31 +41,6 @@ internal object SearchPosters {
         return items.mapIndexed { index, card -> ready[index] ?: card }
     }
 
-    suspend fun replaceDuplicateCovers(
-        items: List<SearchResponse>, budgetMs: Long, frame: suspend (MovieSearchResponse) -> String?,
-    ): List<SearchResponse> {
-        val groups = items.filterIsInstance<MovieSearchResponse>().mapNotNull { card ->
-            StoryboardPosters.fingerprint(card.url, card.posterUrl)?.let { it to card }
-        }.groupBy({ it.first }, { it.second })
-        val repeated = groups.values.filter { it.size > 1 }.flatten()
-        val repaired = ConcurrentHashMap<String, MovieSearchResponse>()
-        withTimeoutOrNull(budgetMs) {
-            coroutineScope {
-                repeated.map { card -> async {
-                    // Use a frame when different cards share an identical downloaded poster.
-                    val poster = frame(card)
-                    repaired[card.url] = card.copy(posterUrl = poster, posterHeaders = emptyMap())
-                } }.awaitAll()
-            }
-        }
-        val repeatedUrls = repeated.mapTo(hashSetOf()) { it.url }
-        return items.map { card ->
-            if (card is MovieSearchResponse && card.url in repeatedUrls) {
-                repaired[card.url] ?: card.copy(posterUrl = null, posterHeaders = emptyMap())
-            } else card
-        }.also { ImagePrefetch.warm(it, priority = true) }
-    }
-
     suspend fun prepare(
         items: List<SearchResponse>,
         deadline: Long,

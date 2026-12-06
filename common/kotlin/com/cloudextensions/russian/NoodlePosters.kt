@@ -41,23 +41,14 @@ interface NoodlePosterSource : PosterSource {
 
 /** Both language variants use the same catalogue and detail image fields. */
 internal object NoodlePosters {
-    data class Candidates(val images: List<String>, val track: String?, val videos: List<String> = emptyList())
-    private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Candidates>>(256))
+    private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, List<String>>>(256))
     private val wrappedListingImages = Collections.synchronizedMap(BoundedMap<String, String>(512))
     // The image proxy includes the upstream image host and path in the preview URL.
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
-    private val previewPattern = Regex("""(?i)(?:^|[/_ .-])(?:preview|trailer|ads?|preroll)(?:[/_ .-]|$)""")
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
-    private val catalogueHosts = setOf("tyler-brown.com", "hot.tyler-brown.com", "noodlemagazine.com")
 
     internal val assetClient by lazy {
         app.baseClient.newBuilder().dispatcher(Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 10
-        }).build()
-    }
-    internal val storyboardClient by lazy {
-        assetClient.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
             maxRequestsPerHost = 10
         }).build()
@@ -70,7 +61,7 @@ internal object NoodlePosters {
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
-        }?.second?.takeIf { !it || video == null || StoryboardPosters.cached(video) != null }
+        }?.second?.takeIf { !it || video == null || NoodleCoverCache.cached(video) != null }
         cached()?.let { return it }
         return coverChecks.withPermit {
             cached()?.let { return@withPermit it }
@@ -91,7 +82,7 @@ internal object NoodlePosters {
                     }
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
                     try {
-                        with(StoryboardPosters) {
+                        with(NoodleCoverCache) {
                             bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap) }
                         }
                     } finally { bitmap.recycle() }
@@ -123,34 +114,7 @@ internal object NoodlePosters {
         return listOfNotNull(mirror, original, image, wrappedListingImages[image]).distinct()
     }
 
-    private suspend fun storyboardFrame(
-        url: String, frames: List<StoryboardPosters.Frame>, headers: Map<String, String>,
-    ): String? = coroutineScope {
-        val results = Channel<String?>(frames.size)
-        val checks = frames.map { frame ->
-            launch {
-                for (sheet in imageSources(frame.sheet)) {
-                    val requestHeaders = Network.replacementImageHeaders(sheet, url, headers)
-                    val cached = RequestLimits.optional(2500) {
-                        StoryboardPosters.save(url, frame.copy(sheet = sheet), requestHeaders)
-                    }
-                    if (cached != null) {
-                        results.send(cached)
-                        return@launch
-                    }
-                }
-                results.send(null)
-            }
-        }
-        try {
-            repeat(checks.size) { results.receive()?.let { return@coroutineScope it } }
-            null
-        } finally {
-            checks.forEach { it.cancel() }
-        }
-    }
-
-    fun remember(url: String, page: Document): Candidates {
+    fun remember(url: String, page: Document): List<String> {
         val playlists = NoodlePlayback.playlists(page)
         val thumbnail = Metadata.ownVideo(page)?.opt("thumbnailUrl")
         val structured = if (thumbnail is JSONArray) {
@@ -166,42 +130,7 @@ internal object NoodlePosters {
             it.attr("content").ifBlank { it.attr("href").ifBlank { it.attr("poster") } }
         } + playlists.map { it.optString("image") }
         val base = page.baseUri().ifBlank { url }
-        val baseHost = base.toHttpUrlOrNull()?.host
-        val track = playlists.firstNotNullOfOrNull playlist@{ playlist ->
-            val tracks = playlist.optJSONArray("tracks") ?: return@playlist null
-            (0 until tracks.length()).firstNotNullOfOrNull entry@{ index ->
-                val item = tracks.optJSONObject(index) ?: return@entry null
-                if (item.optString("kind") != "thumbnails") return@entry null
-                absolute(base, item.optString("file"))?.toHttpUrlOrNull()?.takeIf {
-                    it.isHttps && it.encodedPath.startsWith("/vtt/") &&
-                        (it.host == baseHost || baseHost in catalogueHosts && it.host in catalogueHosts)
-                }?.toString()
-            }
-        }
-        val videos = playlists.asSequence().flatMap { playlist ->
-            val sources = playlist.optJSONArray("sources") ?: return@flatMap emptySequence()
-            (0 until sources.length()).asSequence().mapNotNull(sources::optJSONObject)
-        }.mapNotNull { entry ->
-            val media = absolute(base, entry.optString("file").ifBlank { entry.optString("src") })
-                ?.toHttpUrlOrNull() ?: return@mapNotNull null
-            val label = entry.optString("label").trim()
-            if (!media.isHttps || !media.encodedPath.endsWith(".mp4", true) ||
-                previewPattern.containsMatchIn(media.encodedPath) || previewPattern.containsMatchIn(label)) return@mapNotNull null
-            val height = label.removeSuffix("p").toIntOrNull()
-            if (height != null && height !in 1..QualityLinks.MAX_HEIGHT) return@mapNotNull null
-            (height ?: Int.MAX_VALUE) to media.toString()
-        }.sortedWith(compareBy<Pair<Int, String>> { (_, url) ->
-            url.toHttpUrlOrNull()?.host != "cdn.pvvstream.pro"
-        }.thenBy { (height, _) ->
-            // A 240p frame is large enough for a card and inexpensive to decode.
-            when {
-                height == 240 -> 0
-                height < 240 -> 1
-                else -> 2
-            }
-        }.thenBy { it.first })
-            .map { it.second }.distinct().toList()
-        return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos.take(3)).also {
+        return images.mapNotNull { Metadata.imageUrl(base, it) }.distinct().also {
             alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
         }
     }
@@ -209,7 +138,7 @@ internal object NoodlePosters {
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
-        StoryboardPosters.cached(url)?.let { return it }
+        NoodleCoverCache.cached(url)?.let { return it }
         val saved = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
         }?.second
@@ -230,7 +159,7 @@ internal object NoodlePosters {
             try {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
-                    if (available == true) return@coroutineScope StoryboardPosters.cached(url) ?: image
+                    if (available == true) return@coroutineScope NoodleCoverCache.cached(url) ?: image
                     if (available == null && image in originals) {
                         if (slowOriginal == null) slowOriginal = image
                     }
@@ -247,7 +176,7 @@ internal object NoodlePosters {
             val detail = if (saved == null && !quickCheck) async {
                 RequestLimits.optional(2800) { remember(url, source.posterPage(url)) }
             } else null
-            verified(listOfNotNull(poster) + saved?.images.orEmpty(), if (quickCheck) 700 else 900)?.let {
+            verified(listOfNotNull(poster) + saved.orEmpty(), if (quickCheck) 700 else 900)?.let {
                 detail?.cancel()
                 return@coroutineScope it to saved
             }
@@ -258,51 +187,6 @@ internal object NoodlePosters {
             if (image != null) return image
             candidates
         }
-        // A broken image host should not delay the frame from a separately working video CDN.
-        return coroutineScope {
-            val alternative = async { verified(declared?.images.orEmpty(), 850) }
-            val screenshot = if (declared != null && ImagePrefetch.cacheDirectory() != null) async {
-                fromPlayer(url, declared, headers, source.posterPlaybackReferer)
-            } else null
-            alternative.await()?.also { screenshot?.cancel() } ?: screenshot?.await() ?: slowOriginal ?: poster
-        }
-    }
-
-    suspend fun replaceCoverWithFrame(
-        source: NoodlePosterSource, url: String, headers: Map<String, String>,
-    ): String? {
-        val declared = alternatives[NoodleCatalogue.identity(url)]
-            ?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2) }?.second
-            ?: RequestLimits.optional(2500) { remember(url, source.posterPage(url)) }
-            ?: return null
-        return fromPlayer(url, declared, headers, source.posterPlaybackReferer, replace = true)
-    }
-
-    private suspend fun fromPlayer(
-        url: String, declared: Candidates, headers: Map<String, String>, referer: String, replace: Boolean = false,
-    ): String? = coroutineScope {
-        val results = Channel<String?>(2)
-        val track = launch { results.send(RequestLimits.optional(4200) {
-            val trackUrl = declared.track ?: return@optional null
-            val request = Request.Builder().url(trackUrl).header("Referer", url)
-                .header("User-Agent", Network.USER_AGENT).build()
-            val text = Network.read(request, storyboardClient) { response ->
-                if (!response.isSuccessful) return@read null
-                val body = response.body?.source() ?: return@read null
-                if (body.request(1_048_577L)) null else body.readUtf8()
-            } ?: return@optional null
-            val frames = StoryboardPosters.frames(text, trackUrl)
-            storyboardFrame(url, frames, headers)
-        }) }
-        val frame = launch { results.send(RequestLimits.optional(4700) {
-            if (declared.videos.isEmpty()) null
-            else StoryboardPosters.fromVideo(url, declared.videos, referer, replace)
-        }) }
-        try {
-            results.receive() ?: results.receive()
-        } finally {
-            track.cancel()
-            frame.cancel()
-        }
+        return verified(declared.orEmpty(), 850) ?: slowOriginal ?: poster
     }
 }

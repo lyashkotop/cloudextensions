@@ -47,7 +47,6 @@ private const val FIRST_PAGE_EXTRA_MS = 1_200L
 private const val SEARCH_POSTER_COUNT = 3
 private const val NOODLE_SEARCH_PAGE_SIZE = 12
 private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
-private const val NOODLE_DUPLICATE_COVER_BUDGET_MS = 5_000L
 private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
 private const val SEARCH_CACHE_NANOS = 20_000_000_000L
 private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
@@ -104,7 +103,7 @@ class ReliableProvider(
     private val preferRussianSearch get() = providerId == "NoodleMagazine"
     override val searchTimeoutMs: Long? get() = if (providerId == "TubeBDSM") 32_000L else source.searchTimeoutMs
     private val searchBudgetMs get() = if (providerId == "TubeBDSM") 30_000L else LISTING_TIMEOUT_MS
-    private val searchPosterReserveMs get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + NOODLE_DUPLICATE_COVER_BUDGET_MS + 500L else 0L
+    private val searchPosterReserveMs get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + 500L else 0L
     private val titlePermits = Semaphore(4)
     private val requiresListingReview get() = (source as? SearchPolicy)?.requiresListingReview == true ||
         (source as? AdaptedProvider)?.requiresListingReview == true
@@ -269,20 +268,16 @@ class ReliableProvider(
         if (item !is MovieSearchResponse || (source !is NoodlePosterSource && providerId != "Strip2")) return item
         val headers = item.posterHeaders.orEmpty()
         val original = item.posterUrl
-        val image = (if (source is NoodlePosterSource) StoryboardPosters.cached(item.url) else null)
+        val image = (if (source is NoodlePosterSource) NoodleCoverCache.cached(item.url) else null)
             ?: cachedPoster(PosterKey(videoKey(item.url), original, headers))
             ?: (if (source is NoodlePosterSource) NoodlePosters.listingImage(original)?.takeUnless { it == original } else null)
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
 
-    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> {
-        val prepared = SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
-        val provider = source as? NoodlePosterSource ?: return prepared
-        return SearchPosters.replaceDuplicateCovers(prepared, NOODLE_DUPLICATE_COVER_BUDGET_MS) { card ->
-            Network.catalogue { NoodlePosters.replaceCoverWithFrame(provider, card.url, card.posterHeaders.orEmpty()) }
-        }
-    }
+    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> =
+        SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
+            .also { ImagePrefetch.warm(it, priority = true) }
 
     private suspend fun withResolvedPosters(
         items: List<SearchResponse>, missingOnly: Boolean = false, home: Boolean = false,
@@ -1291,7 +1286,7 @@ class ReliableProvider(
             val existing = fresh.posterUrl
             val generated = if (source is NoodlePosterSource &&
                 (existing.isNullOrBlank() || !PosterRequests.confirmed(existing, fresh.posterHeaders.orEmpty()))
-            ) StoryboardPosters.cached(key.url) else null
+            ) NoodleCoverCache.cached(key.url) else null
             (generated ?: Metadata.savedPoster(key.url))?.takeIf {
                 it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl)
             }?.let { poster ->
@@ -1434,7 +1429,7 @@ class ReliableProvider(
             val headers = Network.imageHeaders(result.posterUrl, url) + result.posterHeaders.orEmpty()
             val provider = source as? PosterSource
             val existing = result.posterUrl
-            val local = if (provider is NoodlePosterSource) StoryboardPosters.cached(url) else null
+            val local = if (provider is NoodlePosterSource) NoodleCoverCache.cached(url) else null
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
             val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {
