@@ -1,5 +1,6 @@
 package com.cloudextensions.russian
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.lagradost.cloudstream3.app
 import okhttp3.Dispatcher
@@ -9,13 +10,16 @@ import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object NoodlePosters {
@@ -72,7 +76,15 @@ internal object NoodlePosters {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return false
         return try {
             with(NoodleCoverCache) {
-                bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes, thumbnail) }
+                bitmap.usableAsCover().also { usable ->
+                    if (usable && video != null) {
+                        val cover = if (thumbnail && !bytes.hasJpegSignature()) {
+                            val buffer = ByteArrayOutputStream()
+                            if (bitmap.compress(Bitmap.CompressFormat.JPEG, 86, buffer)) buffer.toByteArray() else bytes
+                        } else bytes
+                        saveCover(video, cover, thumbnail)
+                    }
+                }
             }
         } finally {
             bitmap.recycle()
@@ -157,15 +169,14 @@ internal object NoodlePosters {
         NoodleCoverCache.cached(url, home = fastHome)?.let { return it }
         if (poster?.startsWith("file:") == true) return poster
         val saved = remembered(url)
-        val tried = mutableSetOf<String>()
+        val tried = ConcurrentHashMap.newKeySet<String>()
         var pendingDirect: String? = null
         suspend fun verified(candidates: List<String>, timeout: Long, cacheOriginal: Boolean): String? = coroutineScope {
             val images = candidates.flatMap(::imageSources).distinct().filterNot(tried::contains)
-                .sortedBy(::isProxy).take(5)
+                .sortedBy(::isProxy).take(5).filter(tried::add)
             val pending = mutableSetOf<String>()
             val results = Channel<Pair<String, Boolean?>>(images.size)
             val checks = images.map { image ->
-                tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
                     val cacheVideo = url.takeIf { cacheOriginal || fastHome }
@@ -178,7 +189,7 @@ internal object NoodlePosters {
                     if (available == true) return@coroutineScope NoodleCoverCache.cached(url, home = fastHome) ?: image
                     if (available == null && !isProxy(image)) pending += image
                 }
-                if (pendingDirect == null) pendingDirect = images.firstOrNull(pending::contains)
+                if (!fastHome && pendingDirect == null) pendingDirect = images.firstOrNull(pending::contains)
                 null
             } finally {
                 checks.forEach { it.cancel() }
@@ -196,13 +207,18 @@ internal object NoodlePosters {
         }
 
         return coroutineScope {
-            val detail = if (saved == null && !hasDirectThumbnail(poster)) async { detailImages(2200) } else null
-            verified(listOfNotNull(poster), 1900, cacheOriginal = false)?.let {
-                detail?.cancel()
-                return@coroutineScope it
+            val listing = async { verified(listOfNotNull(poster), 2100, cacheOriginal = false) }
+            val detail = async {
+                verified(detailImages(1500), 1800, cacheOriginal = true)
             }
-            val declared = detail?.await() ?: detailImages(1700)
-            verified(declared, 1500, cacheOriginal = true) ?: pendingDirect ?: homeListingImage(url, poster)
+            val (first, other) = select {
+                listing.onAwait { it to detail }
+                detail.onAwait { it to listing }
+            }
+            if (first != null) {
+                other.cancel()
+                first
+            } else other.await() ?: homeListingImage(url, poster)
         }
     }
 

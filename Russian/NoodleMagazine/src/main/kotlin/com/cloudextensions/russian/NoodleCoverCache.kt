@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import java.io.File
 import java.security.MessageDigest
 
+internal fun ByteArray.hasJpegSignature(): Boolean =
+    size >= 3 && this[0] == 0xff.toByte() && this[1] == 0xd8.toByte() && this[2] == 0xff.toByte()
+
 internal object NoodleCoverCache {
     private const val MAX_CACHED_POSTERS = 192
     private const val MAX_HOME_THUMBNAILS = 768
@@ -27,7 +30,7 @@ internal object NoodleCoverCache {
     }
 
     fun saveCover(video: String, jpeg: ByteArray, thumbnail: Boolean) {
-        if (jpeg.size < 3 || jpeg[0] != 0xff.toByte() || jpeg[1] != 0xd8.toByte() || jpeg[2] != 0xff.toByte()) return
+        if (!jpeg.hasJpegSignature()) return
         val destination = destination(video, thumbnail) ?: return
         val folder = destination.parentFile ?: return
         if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return

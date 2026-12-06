@@ -96,9 +96,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private fun warmHomeCovers(cards: List<VideoCard>): Deferred<Unit>? {
         if (homeCache == null || cards.isEmpty()) return null
-        val ordered = cards.take(6) + cards.drop(6).sortedByDescending { NoodlePosters.hasDirectThumbnail(it.poster) }
+        val leading = cards.take(6).mapNotNull(::coverDownload)
         return refreshScope.async {
-            for (batch in ordered.chunked(8)) batch.mapNotNull(::coverDownload).awaitAll()
+            val rest = cards.drop(6).sortedByDescending { NoodlePosters.hasDirectThumbnail(it.poster) }
+            for (batch in rest.chunked(8)) batch.mapNotNull(::coverDownload).awaitAll()
+            leading.awaitAll()
         }
     }
 
@@ -116,9 +118,17 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         homeLookAhead[section] = PreparedHomePage(number, prepared)
     }
 
-    private fun homeResponses(cards: List<VideoCard>): List<SearchResponse> {
+    private suspend fun homeResponses(cards: List<VideoCard>): List<SearchResponse> {
         val candidates = cards.filter(::allowsHomeCard)
         warmHomeCovers(candidates)
+        val direct = candidates.take(12).filter {
+            NoodlePosters.hasDirectThumbnail(NoodlePosters.homeListingImage(it.url, it.poster))
+        }
+        if (direct.isNotEmpty() && direct.none { NoodleCoverCache.cached(it.url, home = true) != null }) {
+            withTimeoutOrNull(1000) {
+                while (direct.none { NoodleCoverCache.cached(it.url, home = true) != null }) delay(80)
+            }
+        }
         val markedAt = System.nanoTime()
         val responses = candidates.map { card ->
             val local = NoodleCoverCache.cached(card.url, home = true)
@@ -276,7 +286,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val tags = (card.tags + detail.tags).distinct()
                 if (!ContentPolicy.accepts(detail.title, tags, detail.description, source = "NoodleMagazine")) {
                     null
-                } else card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
+                } else card.copy(title = detail.title, poster = NoodlePosters.homeListingImage(card.url, card.poster ?: detail.poster), tags = tags) to true
             }
         }.awaitAll().filterNotNull()
         // Prioritize reviewed cards while keeping cards whose detail pages timed out.
