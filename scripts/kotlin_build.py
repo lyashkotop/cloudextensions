@@ -1,6 +1,9 @@
 """Compile Kotlin against the real host SDK, then package only one provider and its shared core."""
 from pathlib import Path
 import hashlib
+import io
+from urllib.request import urlopen
+from zipfile import ZipFile
 import json
 import os
 import subprocess
@@ -121,6 +124,17 @@ def reachable_classes(paths, entry):
 
 
 def package_dex(tools, temporary, common, module):
+    rollback = module.get('rollback')
+    if rollback:
+        with urlopen(rollback['url'], timeout=30) as response:
+            package = response.read(2 * 1024 * 1024)
+        if hashlib.sha256(package).hexdigest() != rollback['sha256']:
+            raise ValueError('Rollback package checksum mismatch: ' + module['id'])
+        with ZipFile(io.BytesIO(package)) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+            if manifest['pluginClassName'] != module['entryClass']:
+                raise ValueError('Rollback package entry mismatch: ' + module['id'])
+            return archive.read('classes.dex')
     stage = temporary / ('kotlin-' + module['id'])
     classes = stage / 'classes'
     compile_sources(tools, sorted((module['folder'] / 'src/main/kotlin').rglob('*.kt')), classes, [common])
