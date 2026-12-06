@@ -54,9 +54,6 @@ private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
 private const val LISTING_TIMEOUT_MS = 22_000L
-private const val NOODLE_HOME_COVER_BUDGET_MS = 6_000L
-private const val NOODLE_WARM_COVER_BUDGET_MS = 950L
-private const val NOODLE_WARM_COVER_RATIO = 0.8
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2",
@@ -194,7 +191,7 @@ class ReliableProvider(
         val resolved = if (!home && preferRussianSearch) {
             posterPermits.withPermit { RequestLimits.optional(timeoutMs) { resolve() } }
         } else RequestLimits.optional(timeoutMs) { posterPermits.withPermit { resolve() } }
-        if (resolved != null && resolved != poster && (!preferRussianSearch || resolved.startsWith("file:"))) resolvedPosters[key] = System.nanoTime() to resolved
+        if (resolved != null && resolved != poster) resolvedPosters[key] = System.nanoTime() to resolved
         return resolved
     }
 
@@ -279,8 +276,8 @@ class ReliableProvider(
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
 
-    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>, budgetMs: Long = NOODLE_SEARCH_POSTER_BUDGET_MS): List<SearchResponse> {
-        val prepared = SearchPosters.prepareAll(items, budgetMs, ::repairSearchPoster).map(::cachedSearchPoster)
+    private suspend fun prepareNoodleSearchPosters(items: List<SearchResponse>): List<SearchResponse> {
+        val prepared = SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster)
         val provider = source as? NoodlePosterSource ?: return prepared
         return SearchPosters.replaceDuplicateCovers(prepared, NOODLE_DUPLICATE_COVER_BUDGET_MS) { card ->
             Network.catalogue { NoodlePosters.replaceCoverWithFrame(provider, card.url, card.posterHeaders.orEmpty()) }
@@ -561,7 +558,7 @@ class ReliableProvider(
         if (quickHomepage) return@required browseHome(page, request)
         val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val fastDomashka = providerId == "Domashka"
-        val fastHome = fastDomashka
+        val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
         val lookAhead = if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
         val result = randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
@@ -571,32 +568,6 @@ class ReliableProvider(
         val rows = coroutineScope {
             result.items.map { row ->
                 async {
-                    if (preferRussianSearch && source is NoodlePosterSource) {
-                        fun restore(card: SearchResponse): SearchResponse =
-                            if (card is MovieSearchResponse) {
-                                val cached = StoryboardPosters.cachedHome(card.url)
-                                if (cached != null) card.copy(posterUrl = cached, posterHeaders = emptyMap())
-                                else cachedSearchPoster(card)
-                            } else card
-                        val visible = cards(row.list, expandTitles = false, warmPosters = false).map(::restore)
-                        val cachedCount = visible.count { it.posterUrl?.startsWith("file:") == true }
-                        val coverBudget = if (cachedCount >= visible.size * NOODLE_WARM_COVER_RATIO) {
-                            NOODLE_WARM_COVER_BUDGET_MS
-                        } else NOODLE_HOME_COVER_BUDGET_MS
-                        val budget = minOf(coverBudget, remainingMillis(deadline) - 500L)
-                        val ready = SearchPosters.prepareAll(visible, budget) { card ->
-                            val resolved = cachedSearchPoster(card) as? MovieSearchResponse ?: card
-                            val headers = resolved.posterHeaders.orEmpty()
-                            val poster = Network.catalogue { source.resolveHomePoster(resolved.url, resolved.posterUrl, headers) }
-                            if (poster == null) resolved else resolved.copy(
-                                posterUrl = poster, posterHeaders = resolvedPosterHeaders(poster, card.url, headers),
-                            )
-                        }.map(::restore)
-                        ready.filterIsInstance<MovieSearchResponse>()
-                            .filterNot { it.posterUrl?.startsWith("file:") == true }
-                            .forEach(::queuePoster)
-                        return@async row.copy(list = ready)
-                    }
                     if (fastHome) {
                         val catalogue = row.list.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
                             .map { normalizeCard(it) }
@@ -1450,9 +1421,7 @@ class ReliableProvider(
                 }
             }
             val available = recommendationCards(key, checked).map(::cachedSearchPoster)
-            if (preferRussianSearch && source is NoodlePosterSource && !background) {
-                RequestLimits.optional(5_000L) { prepareNoodleSearchPosters(available) } ?: available.map(::cachedSearchPoster)
-            } else if (source is NoodlePosterSource || providerId == "Strip2") {
+            if (source is NoodlePosterSource || providerId == "Strip2") {
                 SearchPosters.prepare(available, System.nanoTime() + 950_000_000L, ::repairSearchPoster, ::queuePoster,
                     preserveOrder = providerId == "Strip2")
             } else {
@@ -1473,7 +1442,6 @@ class ReliableProvider(
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
-                    provider is NoodlePosterSource && provider.hasConflictingNoodlePosters(url) -> 5_300L
                     provider is NoodlePosterSource && !background -> 4_800L
                     needsReplacement -> 1_600L
                     else -> EXISTING_POSTER_REPAIR_MS

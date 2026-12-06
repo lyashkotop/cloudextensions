@@ -7,7 +7,6 @@ import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +34,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
-    override val preferFrameOnPosterMismatch = true
+    override val fastHomeCovers = true
     override var mainUrl="https://tyler-brown.com"
     override var name="Noodle Magazine"
     override var lang="ru"
@@ -63,7 +62,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
-    private val homePosterPermits = Semaphore(6)
 
     // Prepare a different page for the next visit without changing the current scroll order.
     private fun prepareNextVisit(section: String, shown: Int) {
@@ -75,25 +73,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 refreshPermits.withPermit {
                     val next = (1..9).filter { it != shown }.random()
                     val cards = RequestLimits.optional(8000) { homeCards(section, next) }
-                    if (!cards.isNullOrEmpty()) {
-                        val reviewed = reviewHomeCards(cards, 2000)
-                        val ready = AtomicInteger()
-                        withTimeoutOrNull(10_000L) {
-                            coroutineScope {
-                                reviewed.map { card -> async {
-                                    val poster = homePosterPermits.withPermit {
-                                        RequestLimits.optional(4_500L) {
-                                            resolveHomePoster(card.url, card.poster, Network.headers(referer(card.url)))
-                                        }
-                                    }
-                                    if (poster?.startsWith("file:") == true) ready.incrementAndGet()
-                                } }.awaitAll()
-                            }
-                        }
-                        if (reviewed.isNotEmpty() && ready.get() * 4 >= reviewed.size * 3) {
-                            cache.write(section, next, reviewed)
-                        }
-                    }
+                    if (!cards.isNullOrEmpty()) cache.write(section, next, reviewHomeCards(cards, 2000))
                 }
             } finally {
                 refreshing.remove(section)
@@ -176,10 +156,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val tags = (card.tags + detail.tags).distinct()
                 if (!ContentPolicy.accepts(detail.title, tags, detail.description, source = "NoodleMagazine")) {
                     null
-                } else {
-                    rememberNoodlePosters(card.url, page)
-                    card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
-                }
+                } else card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
             }
         }.awaitAll().filterNotNull()
         // Prioritize reviewed cards while keeping cards whose detail pages timed out.

@@ -22,12 +22,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 interface NoodlePosterSource : PosterSource {
     override val posterTimeoutMs: Long get() = 5300
     val posterPlaybackReferer: String get() = ""
-    val preferFrameOnPosterMismatch: Boolean get() = false
-
-    fun hasConflictingNoodlePosters(url: String): Boolean =
-        preferFrameOnPosterMismatch && NoodlePosters.candidates(url)?.conflictingPosters == true
+    val fastHomeCovers: Boolean get() = false
     override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
-        NoodlePosters.resolve(this, url, poster, headers, fastHome = true)
+        if (fastHomeCovers) NoodlePosters.resolve(this, url, poster, headers, fastHome = true)
+        else resolvePoster(url, poster, headers)
 
     suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList? = null
 
@@ -43,9 +41,7 @@ interface NoodlePosterSource : PosterSource {
 
 /** Both language variants use the same catalogue and detail image fields. */
 internal object NoodlePosters {
-    data class Candidates(
-        val images: List<String>, val track: String?, val videos: List<String>, val conflictingPosters: Boolean,
-    )
+    data class Candidates(val images: List<String>, val track: String?, val videos: List<String> = emptyList())
     private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Candidates>>(256))
     private val wrappedListingImages = Collections.synchronizedMap(BoundedMap<String, String>(512))
     // The image proxy includes the upstream image host and path in the preview URL.
@@ -69,14 +65,12 @@ internal object NoodlePosters {
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
-    suspend fun usableImage(
-        url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null, home: Boolean = false,
-    ): Boolean? {
+    suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null): Boolean? {
         // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
-        }?.second?.takeIf { !it || video == null || (if (home) StoryboardPosters.cachedHome(video) else StoryboardPosters.cached(video)) != null }
+        }?.second?.takeIf { !it || video == null || StoryboardPosters.cached(video) != null }
         cached()?.let { return it }
         return coverChecks.withPermit {
             cached()?.let { return@withPermit it }
@@ -98,7 +92,7 @@ internal object NoodlePosters {
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
                     try {
                         with(StoryboardPosters) {
-                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap, home) }
+                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bitmap) }
                         }
                     } finally { bitmap.recycle() }
                 }
@@ -156,15 +150,8 @@ internal object NoodlePosters {
         }
     }
 
-    fun candidates(url: String): Candidates? = alternatives[NoodleCatalogue.identity(url)]
-        ?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2) }?.second
-
     fun remember(url: String, page: Document): Candidates {
-        val base = page.baseUri().ifBlank { url }
         val playlists = NoodlePlayback.playlists(page)
-        val pagePoster = Metadata.imageUrl(base, page.selectFirst("meta[property=og:image]")?.attr("content"))
-        val playerPoster = playlists.firstNotNullOfOrNull { Metadata.imageUrl(base, it.optString("image")) }
-        val conflictingPosters = pagePoster != null && playerPoster != null && pagePoster != playerPoster
         val thumbnail = Metadata.ownVideo(page)?.opt("thumbnailUrl")
         val structured = if (thumbnail is JSONArray) {
             (0 until thumbnail.length()).map { thumbnail.opt(it) }
@@ -178,6 +165,7 @@ internal object NoodlePosters {
         } + page.select("meta[property=og:image], meta[property=og:image:secure_url], meta[name=twitter:image], link[rel=image_src], video[poster]").map {
             it.attr("content").ifBlank { it.attr("href").ifBlank { it.attr("poster") } }
         } + playlists.map { it.optString("image") }
+        val base = page.baseUri().ifBlank { url }
         val baseHost = base.toHttpUrlOrNull()?.host
         val track = playlists.firstNotNullOfOrNull playlist@{ playlist ->
             val tracks = playlist.optJSONArray("tracks") ?: return@playlist null
@@ -213,7 +201,7 @@ internal object NoodlePosters {
             }
         }.thenBy { it.first })
             .map { it.second }.distinct().toList()
-        return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos.take(3), conflictingPosters).also {
+        return Candidates(images.mapNotNull { Metadata.imageUrl(base, it) }.distinct(), track, videos.take(3)).also {
             alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
         }
     }
@@ -221,25 +209,11 @@ internal object NoodlePosters {
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
-        fun cachedCover() = if (fastHome) StoryboardPosters.cachedHome(url) else StoryboardPosters.cached(url)
-        cachedCover()?.let { return it }
-        val listing = if (fastHome) listingImage(poster) else null
-        if (listing != null) {
-            val listingHeaders = if (listing == poster) headers else Network.replacementImageHeaders(listing, url, headers)
-            if (usableImage(listing, listingHeaders, timeout = 1_200L, video = url, home = true) == true) {
-                return cachedCover() ?: listing
-            }
-        }
-        val canGenerateFrame = ImagePrefetch.cacheDirectory() != null
-        val comparePosters = !fastHome && source.preferFrameOnPosterMismatch && canGenerateFrame
-        val saved = candidates(url) ?: if (comparePosters) {
-            RequestLimits.optional(2_800L) { remember(url, source.posterPage(url)) }
-        } else null
-        val frameFirst = saved?.takeIf { comparePosters && it.conflictingPosters }
-        if (frameFirst != null) {
-            fromPlayer(url, frameFirst, headers, source.posterPlaybackReferer)?.let { return it }
-        }
-        val tried = listOfNotNull(listing).toMutableSet()
+        StoryboardPosters.cached(url)?.let { return it }
+        val saved = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
+            System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
+        }?.second
+        val tried = mutableSetOf<String>()
         var slowOriginal: String? = null
         suspend fun verified(candidates: List<String>, timeout: Long = 1200): String? = coroutineScope {
             val sources = candidates.associateWith(::imageSources)
@@ -250,13 +224,13 @@ internal object NoodlePosters {
                 tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
-                    results.send(image to usableImage(image, requestHeaders, timeout, video = url.takeUnless { frameFirst != null }, home = fastHome))
+                    results.send(image to usableImage(image, requestHeaders, timeout, video = url))
                 }
             }
             try {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
-                    if (available == true) return@coroutineScope cachedCover() ?: image
+                    if (available == true) return@coroutineScope StoryboardPosters.cached(url) ?: image
                     if (available == null && image in originals) {
                         if (slowOriginal == null) slowOriginal = image
                     }
@@ -270,14 +244,14 @@ internal object NoodlePosters {
         // cannot consume the entire budget before a valid cover is tried.
         val quickCheck = fastHome && poster != null && imageSources(poster).size == 1 && saved == null
         val declared = coroutineScope {
-            val detail = if (saved == null && !quickCheck && !comparePosters) async {
+            val detail = if (saved == null && !quickCheck) async {
                 RequestLimits.optional(2800) { remember(url, source.posterPage(url)) }
             } else null
             verified(listOfNotNull(poster) + saved?.images.orEmpty(), if (quickCheck) 700 else 900)?.let {
                 detail?.cancel()
                 return@coroutineScope it to saved
             }
-            null to (saved ?: detail?.await() ?: if (quickCheck && !comparePosters) RequestLimits.optional(1800) {
+            null to (saved ?: detail?.await() ?: if (quickCheck) RequestLimits.optional(1800) {
                 remember(url, source.posterPage(url))
             } else null)
         }.let { (image, candidates) ->
@@ -287,7 +261,7 @@ internal object NoodlePosters {
         // A broken image host should not delay the frame from a separately working video CDN.
         return coroutineScope {
             val alternative = async { verified(declared?.images.orEmpty(), 850) }
-            val screenshot = if (declared != null && canGenerateFrame && frameFirst == null) async {
+            val screenshot = if (declared != null && ImagePrefetch.cacheDirectory() != null) async {
                 fromPlayer(url, declared, headers, source.posterPlaybackReferer)
             } else null
             alternative.await()?.also { screenshot?.cancel() } ?: screenshot?.await() ?: slowOriginal ?: poster
@@ -297,7 +271,9 @@ internal object NoodlePosters {
     suspend fun replaceCoverWithFrame(
         source: NoodlePosterSource, url: String, headers: Map<String, String>,
     ): String? {
-        val declared = candidates(url) ?: RequestLimits.optional(2500) { remember(url, source.posterPage(url)) }
+        val declared = alternatives[NoodleCatalogue.identity(url)]
+            ?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2) }?.second
+            ?: RequestLimits.optional(2500) { remember(url, source.posterPage(url)) }
             ?: return null
         return fromPlayer(url, declared, headers, source.posterPlaybackReferer, replace = true)
     }
