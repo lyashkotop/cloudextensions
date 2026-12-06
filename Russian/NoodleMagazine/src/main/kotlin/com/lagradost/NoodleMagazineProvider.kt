@@ -121,14 +121,8 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private suspend fun homeResponses(cards: List<VideoCard>): List<SearchResponse> {
         val candidates = cards.filter(::allowsHomeCard)
         warmHomeCovers(candidates)
-        val direct = candidates.take(12).filter {
-            NoodlePosters.hasDirectThumbnail(NoodlePosters.homeListingImage(it.url, it.poster))
-        }
-        if (direct.isNotEmpty() && direct.none { NoodleCoverCache.cached(it.url, home = true) != null }) {
-            withTimeoutOrNull(1000) {
-                while (direct.none { NoodleCoverCache.cached(it.url, home = true) != null }) delay(80)
-            }
-        }
+        val leading = candidates.take(6).mapNotNull(::coverDownload)
+        if (leading.isNotEmpty()) withTimeoutOrNull(1150) { leading.awaitAll() }
         val markedAt = System.nanoTime()
         val responses = candidates.map { card ->
             val local = NoodleCoverCache.cached(card.url, home = true)
@@ -160,7 +154,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                         val current = cache.read(section)
                         fun readyCount(cards: List<VideoCard>) =
                             cards.count { NoodleCoverCache.cached(it.url, home = true) != null }.coerceAtMost(12)
-                        if (readyCount(reviewed) >= readyCount(current?.cards.orEmpty())) cache.write(section, next, reviewed)
+                        if (readyCount(reviewed) >= readyCount(current?.cards.orEmpty())) {
+                            cache.write(section, next, reviewed.map { card ->
+                                card.copy(poster = NoodlePosters.homeListingImage(card.url, card.poster))
+                            })
+                        }
                     }
                 }
             } finally {

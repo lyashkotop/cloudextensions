@@ -38,6 +38,7 @@ internal object NoodlePosters {
     }
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
+    private val verifiedHomeImages = Collections.synchronizedMap(BoundedMap<String, Pair<Long, String>>(512))
 
     private suspend fun usableImage(
         url: String, headers: Map<String, String>, timeout: Long, video: String?, thumbnail: Boolean,
@@ -45,7 +46,7 @@ internal object NoodlePosters {
         // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {
-            System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
+            System.nanoTime() - it.first < TimeUnit.SECONDS.toNanos(if (it.second) 120 else 30)
         }?.second?.takeIf { !it || video == null || NoodleCoverCache.cached(video, home = thumbnail) != null }
         cached()?.let { return it }
         return coverChecks.withPermit {
@@ -55,7 +56,7 @@ internal object NoodlePosters {
                     headers.forEach { (name, value) -> header(name, value) }
                 }.build()
                 val usable = Network.read(request, assetClient) { response ->
-                    if (!response.isSuccessful) return@read if (response.code in listOf(404, 410)) false else null
+                    if (!response.isSuccessful) return@read if (response.code in listOf(401, 403, 404, 410)) false else null
                     val body = response.body?.source() ?: return@read false
                     if (body.request(1_048_577L)) return@read null
                     saveIfUsable(body.readByteArray(), video, thumbnail)
@@ -114,13 +115,20 @@ internal object NoodlePosters {
     }
 
     fun homeListingImage(url: String, poster: String?): String? {
+        verifiedHomeImages[NoodleCatalogue.identity(url)]?.takeIf {
+            System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
+        }?.second?.let { return it }
         val listing = listingImage(poster)
-        val declared = remembered(url).orEmpty()
-        // Some listing images use the site's CDN while the player supplies a direct image host.
-        return if (listing != null && hasDirectThumbnail(poster)) listing else {
-            declared.firstNotNullOfOrNull { if (hasDirectThumbnail(it)) listingImage(it) else null }
-                ?: listing ?: declared.firstNotNullOfOrNull(::listingImage)
-        }
+        val declared = remembered(url).orEmpty().mapNotNull(::listingImage)
+        val directPlayer = declared.firstOrNull(::hasDirectThumbnail)
+        val candidates = listOfNotNull(directPlayer, listing) + declared
+        fun state(image: String) = checkedCovers[image]?.takeIf {
+            System.nanoTime() - it.first < TimeUnit.SECONDS.toNanos(if (it.second) 120 else 30)
+        }?.second
+        return candidates.firstOrNull { state(it) == true }
+            ?: listing?.takeIf { hasDirectThumbnail(it) && state(it) != false }
+            ?: candidates.firstOrNull { state(it) != false }
+            ?: listing
     }
 
     fun hasDirectThumbnail(image: String?): Boolean {
@@ -186,7 +194,10 @@ internal object NoodlePosters {
             try {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
-                    if (available == true) return@coroutineScope NoodleCoverCache.cached(url, home = fastHome) ?: image
+                    if (available == true) {
+                        if (fastHome) verifiedHomeImages[NoodleCatalogue.identity(url)] = System.nanoTime() to image
+                        return@coroutineScope NoodleCoverCache.cached(url, home = fastHome) ?: image
+                    }
                     if (available == null && !isProxy(image)) pending += image
                 }
                 if (!fastHome && pendingDirect == null) pendingDirect = images.firstOrNull(pending::contains)
