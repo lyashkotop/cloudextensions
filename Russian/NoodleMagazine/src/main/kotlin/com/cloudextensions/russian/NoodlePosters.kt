@@ -19,7 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object NoodlePosters {
@@ -38,6 +38,7 @@ internal object NoodlePosters {
     }
     private val coverChecks = Semaphore(14)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
+    private val timelineTracks = Collections.synchronizedMap(BoundedMap<String, String>(256))
     private val verifiedHomeImages = Collections.synchronizedMap(BoundedMap<String, Pair<Long, String>>(512))
 
     private suspend fun usableImage(
@@ -150,6 +151,21 @@ internal object NoodlePosters {
         val base = page.baseUri().ifBlank { url }
         if (NoodleCatalogue.identity(base) != NoodleCatalogue.identity(url)) return emptyList()
         val playlists = NoodlePlayback.playlists(page)
+        val baseHost = base.toHttpUrlOrNull()?.host
+        for (playlist in playlists) {
+            val tracks = playlist.optJSONArray("tracks") ?: continue
+            val track = (0 until tracks.length()).firstNotNullOfOrNull { index ->
+                val item = tracks.optJSONObject(index) ?: return@firstNotNullOfOrNull null
+                if (item.optString("kind") != "thumbnails") return@firstNotNullOfOrNull null
+                Metadata.imageUrl(base, item.optString("file"))?.toHttpUrlOrNull()?.takeIf {
+                    it.isHttps && it.host == baseHost && it.encodedPath.startsWith("/vtt/")
+                }?.toString()
+            }
+            if (track != null) {
+                timelineTracks[NoodleCatalogue.identity(url)] = track
+                break
+            }
+        }
         val thumbnail = Metadata.ownVideo(page)?.opt("thumbnailUrl")
         val structured = if (thumbnail is JSONArray) {
             (0 until thumbnail.length()).map { thumbnail.opt(it) }
@@ -220,18 +236,35 @@ internal object NoodlePosters {
         }
 
         val ready = coroutineScope {
-            val listing = async { verified(listOfNotNull(poster), 2100, cacheOriginal = false) }
-            val detail = async {
-                verified(detailImages(1800), 1800, cacheOriginal = true)
+            val declared = async { detailImages(2600) }
+            val results = Channel<String?>(3)
+            val checks = listOf(
+                launch { results.send(verified(listOfNotNull(poster), 2100, cacheOriginal = false)) },
+                launch { results.send(verified(declared.await(), 1800, cacheOriginal = true)) },
+                launch {
+                    delay(if (hasDirectThumbnail(poster)) 1700 else 850)
+                    declared.await()
+                    val track = timelineTracks[NoodleCatalogue.identity(url)]
+                    val thumbnail = if (track != null && ImagePrefetch.cacheDirectory() != null) {
+                        RequestLimits.optional(3600) {
+                            NoodleTimelineThumbnails.save(url, track, headers, assetClient) { sheet ->
+                                imageSources(sheet).filter { image ->
+                                    image.toHttpUrlOrNull()?.isHttps == true &&
+                                        (isProxy(image) || hasDirectThumbnail(image))
+                                }
+                            }
+                        }
+                    } else null
+                    results.send(thumbnail)
+                },
+            )
+            try {
+                repeat(checks.size) { results.receive()?.let { return@coroutineScope it } }
+                null
+            } finally {
+                declared.cancel()
+                checks.forEach { it.cancel() }
             }
-            val (first, other) = select {
-                listing.onAwait { it to detail }
-                detail.onAwait { it to listing }
-            }
-            if (first != null) {
-                other.cancel()
-                first
-            } else other.await()
         }
         if (ready != null) return ready
 
