@@ -6,7 +6,8 @@ import java.security.MessageDigest
 
 internal object NoodleCoverCache {
     private const val MAX_CACHED_POSTERS = 192
-    private const val MAX_HOME_THUMBNAILS = 384
+    private const val MAX_HOME_THUMBNAILS = 768
+    private const val MAX_HOME_BYTES = 64L * 1024 * 1024
     private val cleanup = Any()
 
     fun cached(video: String, home: Boolean = false): String? =
@@ -37,7 +38,11 @@ internal object NoodleCoverCache {
                 if (destination.isFile || !temp.renameTo(destination)) return
                 val posters = folder.listFiles { file -> file.extension == "jpg" && file != destination }.orEmpty()
                 val capacity = if (thumbnail) MAX_HOME_THUMBNAILS else MAX_CACHED_POSTERS
-                posters.sortedByDescending { it.lastModified() }.drop(capacity - 1).forEach { it.delete() }
+                var bytesLeft = MAX_HOME_BYTES - jpeg.size
+                posters.sortedByDescending { it.lastModified() }.forEachIndexed { index, file ->
+                    val length = if (thumbnail) file.length() else 0
+                    if (index >= capacity - 1 || length > bytesLeft) file.delete() else bytesLeft -= length
+                }
             }
         } finally {
             temp.delete()

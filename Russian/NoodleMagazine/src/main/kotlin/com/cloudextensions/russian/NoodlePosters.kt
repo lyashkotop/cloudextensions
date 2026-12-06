@@ -53,23 +53,36 @@ internal object NoodlePosters {
                     if (!response.isSuccessful) return@read if (response.code in listOf(404, 410)) false else null
                     val body = response.body?.source() ?: return@read false
                     if (body.request(1_048_577L)) return@read null
-                    val bytes = body.readByteArray()
-                    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, dimensions)
-                    if (dimensions.outWidth < 96 || dimensions.outHeight < 64) return@read false
-                    val reduced = BitmapFactory.Options().apply {
-                        inSampleSize = (maxOf(dimensions.outWidth, dimensions.outHeight) / 160).coerceAtLeast(1)
-                    }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
-                    try {
-                        with(NoodleCoverCache) {
-                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes, thumbnail) }
-                        }
-                    } finally { bitmap.recycle() }
+                    saveIfUsable(body.readByteArray(), video, thumbnail)
                 }
                 if (usable != null) checkedCovers[url] = System.nanoTime() to usable
                 usable
             }
+        }
+    }
+
+    private fun saveIfUsable(bytes: ByteArray, video: String?, thumbnail: Boolean): Boolean {
+        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, dimensions)
+        if (dimensions.outWidth < 96 || dimensions.outHeight < 64) return false
+        val reduced = BitmapFactory.Options().apply {
+            inSampleSize = (maxOf(dimensions.outWidth, dimensions.outHeight) / 160).coerceAtLeast(1)
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return false
+        return try {
+            with(NoodleCoverCache) {
+                bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes, thumbnail) }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    fun importHomeThumbnail(video: String, poster: String?) {
+        if (poster == null) return
+        for (image in imageSources(poster)) {
+            val downloaded = NoodleHostCoverCache.read(image) ?: continue
+            if (saveIfUsable(downloaded, video, thumbnail = true) && NoodleCoverCache.cached(video, home = true) != null) return
         }
     }
 
