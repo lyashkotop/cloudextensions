@@ -156,7 +156,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val tags = (card.tags + detail.tags).distinct()
                 if (!ContentPolicy.accepts(detail.title, tags, detail.description, source = "NoodleMagazine")) {
                     null
-                } else card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
+                } else {
+                    rememberNoodlePosters(card.url, page)
+                    card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
+                }
             }
         }.awaitAll().filterNotNull()
         // Prioritize reviewed cards while keeping cards whose detail pages timed out.
