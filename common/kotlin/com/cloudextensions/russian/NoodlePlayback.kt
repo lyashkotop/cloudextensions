@@ -18,7 +18,7 @@ object NoodlePlayback {
     const val USER_AGENT = "stagefright/1.2 (Linux;Android 13)"
     private val assignment = Regex("""\bwindow\.playlist\s*=\s*""")
 
-    internal fun playlists(page: Document): List<JSONObject> = page.select("script").mapNotNull { script ->
+    fun playlists(page: Document): List<JSONObject> = page.select("script").mapNotNull { script ->
         val text = script.data()
         val start = assignment.find(text) ?: return@mapNotNull null
         try {

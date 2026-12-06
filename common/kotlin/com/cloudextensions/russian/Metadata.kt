@@ -343,7 +343,7 @@ object Metadata {
         val searchSpec=if(spec.id=="ThisVid")spec.copy(cards="#list_videos_common_videos_list_items a.tumbpu:has(img)") else spec
         return cards(page,searchSpec)
     }
-    internal fun ownVideo(page: Document): JSONObject? {
+    fun ownVideo(page: Document): JSONObject? {
         val candidates = mutableListOf<JSONObject>()
         fun scan(node: Any?, depth: Int) {
             if (depth > 12) return

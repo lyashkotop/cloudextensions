@@ -1,7 +1,6 @@
 package com.cloudextensions.russian
 
 import android.graphics.BitmapFactory
-import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.app
 import okhttp3.Dispatcher
 import okhttp3.Request
@@ -19,27 +18,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-interface NoodlePosterSource : PosterSource {
-    override val posterTimeoutMs: Long get() = 5300
-    val posterPlaybackReferer: String get() = ""
-    val fastHomeCovers: Boolean get() = false
-    override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
-        if (fastHomeCovers) NoodlePosters.resolve(this, url, poster, headers, fastHome = true)
-        else resolvePoster(url, poster, headers)
-
-    suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList? = null
-
-    override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String? =
-        NoodlePosters.resolve(this, url, poster, headers)
-
-    suspend fun posterPage(url: String): Document
-
-    fun rememberNoodlePosters(url: String, page: Document) {
-        NoodlePosters.remember(url, page)
-    }
-}
-
-/** Both language variants use the same catalogue and detail image fields. */
 internal object NoodlePosters {
     private val alternatives = Collections.synchronizedMap(BoundedMap<String, Pair<Long, List<String>>>(256))
     private val wrappedListingImages = Collections.synchronizedMap(BoundedMap<String, String>(512))
@@ -47,7 +25,7 @@ internal object NoodlePosters {
     private val wrappedPreview = Regex("""^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.(?:vkuserphoto\.ru|userapi\.com)|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""")
     private val legacyVkHost = Regex("""sun[0-9]+(?:-[0-9]+)?\.userapi\.com""")
 
-    internal val assetClient by lazy {
+    private val assetClient by lazy {
         app.baseClient.newBuilder().dispatcher(Dispatcher().apply {
             maxRequests = 16
             maxRequestsPerHost = 10
@@ -56,7 +34,7 @@ internal object NoodlePosters {
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
-    suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null): Boolean? {
+    private suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null): Boolean? {
         // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {

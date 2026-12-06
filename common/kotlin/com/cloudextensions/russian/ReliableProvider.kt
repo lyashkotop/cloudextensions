@@ -133,7 +133,7 @@ class ReliableProvider(
         title: String = Metadata.title(card.url, listOf(card.name), language = titleLanguage),
     ): SearchResponse {
         if (card !is MovieSearchResponse) return card
-        val listingImage = if (source is NoodlePosterSource) NoodlePosters.listingImage(image) else image
+        val listingImage = (source as? NoodlePosterSource)?.listingPoster(image) ?: image
         val headers = when {
             listingImage?.startsWith("file:") == true -> emptyMap()
             listingImage != null && listingImage != image ->
@@ -268,9 +268,9 @@ class ReliableProvider(
         if (item !is MovieSearchResponse || (source !is NoodlePosterSource && providerId != "Strip2")) return item
         val headers = item.posterHeaders.orEmpty()
         val original = item.posterUrl
-        val image = (if (source is NoodlePosterSource) NoodleCoverCache.cached(item.url) else null)
+        val image = (source as? NoodlePosterSource)?.cachedCover(item.url)
             ?: cachedPoster(PosterKey(videoKey(item.url), original, headers))
-            ?: (if (source is NoodlePosterSource) NoodlePosters.listingImage(original)?.takeUnless { it == original } else null)
+            ?: (source as? NoodlePosterSource)?.listingPoster(original)?.takeUnless { it == original }
             ?: return item
         return item.copy(posterUrl = image, posterHeaders = resolvedPosterHeaders(image, item.url, headers))
     }
@@ -1284,10 +1284,10 @@ class ReliableProvider(
             !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)) return null
         return snapshot(card).also { fresh ->
             val existing = fresh.posterUrl
-            val generated = if (source is NoodlePosterSource &&
+            val localCover = if (source is NoodlePosterSource &&
                 (existing.isNullOrBlank() || !PosterRequests.confirmed(existing, fresh.posterHeaders.orEmpty()))
-            ) NoodleCoverCache.cached(key.url) else null
-            (generated ?: Metadata.savedPoster(key.url))?.takeIf {
+            ) source.cachedCover(key.url) else null
+            (localCover ?: Metadata.savedPoster(key.url))?.takeIf {
                 it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl)
             }?.let { poster ->
                 val headers = resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
@@ -1429,7 +1429,7 @@ class ReliableProvider(
             val headers = Network.imageHeaders(result.posterUrl, url) + result.posterHeaders.orEmpty()
             val provider = source as? PosterSource
             val existing = result.posterUrl
-            val local = if (provider is NoodlePosterSource) NoodleCoverCache.cached(url) else null
+            val local = (provider as? NoodlePosterSource)?.cachedCover(url)
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
             val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {

@@ -240,6 +240,16 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val fresh = searchPages.page(input, page) { results(input, page) }
         return newSearchResponseList(fresh, fresh.isNotEmpty())
     }
+    override fun listingPoster(poster: String?): String? = NoodlePosters.listingImage(poster)
+    override fun cachedCover(url: String): String? = NoodleCoverCache.cached(url)
+    override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String? =
+        NoodlePosters.resolve(this, url, poster, headers)
+    override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
+        NoodlePosters.resolve(this, url, poster, headers, fastHome = fastHomeCovers)
+    override fun rememberNoodlePosters(url: String, page: Document) {
+        NoodlePosters.remember(url, page)
+    }
+
     override suspend fun posterPage(url: String): Document = document(PageRequest(url))
 
     override suspend fun searchMetadata(url: String): VideoDetail {

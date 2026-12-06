@@ -14,7 +14,7 @@ interface PosterSource {
         resolvePoster(url, poster, headers)
 }
 
-internal object PosterRequests {
+object PosterRequests {
     private data class ImageCheck(val url: String, val headers: Map<String, String>)
     private data class Checked(val available: Boolean, val expires: Long)
     private val checked = Collections.synchronizedMap(BoundedMap<ImageCheck, Checked>(512))

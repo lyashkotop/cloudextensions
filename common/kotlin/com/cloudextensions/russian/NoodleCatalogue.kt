@@ -42,7 +42,7 @@ class NoodleCatalogue {
 
         internal fun keys(url: String): Set<String> = setOfNotNull(identity(url), Metadata.listingReuploadKey("NoodleMagazine", url))
 
-        internal fun identity(url: String): String {
+        fun identity(url: String): String {
             val path = url.toHttpUrlOrNull()?.pathSegments.orEmpty()
             val id = path.getOrNull(1)
             if (path.firstOrNull() == "watch" && !id.isNullOrBlank()) return "watch:$id"

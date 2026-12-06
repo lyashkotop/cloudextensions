@@ -119,7 +119,7 @@ object Network {
         }catch(_:Exception){}
         return result
     }
-    internal fun replacementImageHeaders(poster: String, url: String, headers: Map<String, String>): Map<String, String> =
+    fun replacementImageHeaders(poster: String, url: String, headers: Map<String, String>): Map<String, String> =
         headers.filterKeys { !it.equals("Cookie", ignoreCase = true) } +
             imageHeaders(poster, headers["Referer"] ?: url)
 
@@ -322,7 +322,7 @@ object Network {
         }
     }
 
-    internal suspend fun <T> read(request: Request, client: OkHttpClient, parse: (Response) -> T): T =
+    suspend fun <T> read(request: Request, client: OkHttpClient, parse: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
