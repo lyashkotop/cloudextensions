@@ -32,11 +32,11 @@ internal object NoodlePosters {
 
     private val assetClient by lazy {
         app.baseClient.newBuilder().dispatcher(Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 10
+            maxRequests = 20
+            maxRequestsPerHost = 12
         }).build()
     }
-    private val coverChecks = Semaphore(8)
+    private val coverChecks = Semaphore(14)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
     private val verifiedHomeImages = Collections.synchronizedMap(BoundedMap<String, Pair<Long, String>>(512))
 
@@ -147,6 +147,8 @@ internal object NoodlePosters {
     }
 
     fun remember(url: String, page: Document): List<String> {
+        val base = page.baseUri().ifBlank { url }
+        if (NoodleCatalogue.identity(base) != NoodleCatalogue.identity(url)) return emptyList()
         val playlists = NoodlePlayback.playlists(page)
         val thumbnail = Metadata.ownVideo(page)?.opt("thumbnailUrl")
         val structured = if (thumbnail is JSONArray) {
@@ -161,7 +163,6 @@ internal object NoodlePosters {
         } + page.select("meta[property=og:image], meta[property=og:image:secure_url], meta[name=twitter:image], link[rel=image_src], video[poster]").map {
             it.attr("content").ifBlank { it.attr("href").ifBlank { it.attr("poster") } }
         }
-        val base = page.baseUri().ifBlank { url }
         return images.mapNotNull { Metadata.imageUrl(base, it) }.distinct().also {
             alternatives[NoodleCatalogue.identity(url)] = System.nanoTime() to it
         }
@@ -173,6 +174,7 @@ internal object NoodlePosters {
 
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
+        refreshPage: (suspend () -> Document)? = null,
     ): String? {
         NoodleCoverCache.cached(url, home = fastHome)?.let { return it }
         if (poster?.startsWith("file:") == true) return poster
@@ -217,10 +219,10 @@ internal object NoodlePosters {
                 ?: pendingDirect ?: listingImage(poster)
         }
 
-        return coroutineScope {
+        val ready = coroutineScope {
             val listing = async { verified(listOfNotNull(poster), 2100, cacheOriginal = false) }
             val detail = async {
-                verified(detailImages(1500), 1800, cacheOriginal = true)
+                verified(detailImages(1800), 1800, cacheOriginal = true)
             }
             val (first, other) = select {
                 listing.onAwait { it to detail }
@@ -229,8 +231,18 @@ internal object NoodlePosters {
             if (first != null) {
                 other.cancel()
                 first
-            } else other.await() ?: homeListingImage(url, poster)
+            } else other.await()
         }
+        if (ready != null) return ready
+
+        // An older catalogue may hold an expired image proxy URL. Re-read the same video's metadata.
+        if (refreshPage != null && (hasDirectThumbnail(poster) || remembered(url).isNullOrEmpty() ||
+                remembered(url).orEmpty().any(::hasDirectThumbnail))
+        ) {
+            val fresh = RequestLimits.optional(1300) { remember(url, refreshPage()) }
+            verified(fresh.orEmpty(), 1200, cacheOriginal = true)?.let { return it }
+        }
+        return homeListingImage(url, poster)
     }
 
     private fun isProxy(image: String): Boolean = image.toHttpUrlOrNull()?.host == IMAGE_PROXY

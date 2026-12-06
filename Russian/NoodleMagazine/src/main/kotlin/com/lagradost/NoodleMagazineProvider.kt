@@ -64,8 +64,8 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
-    private val homeCoverPermits = Semaphore(8)
-    private val homeDirectCoverPermits = Semaphore(4)
+    private val homeCoverPermits = Semaphore(12)
+    private val homeDirectCoverPermits = Semaphore(6)
     private val homeLookAheadPermits = Semaphore(2)
     private val recentHomeCards = Collections.synchronizedMap(BoundedMap<String, Long>(512))
     private val homeCoverDownloads = ConcurrentHashMap<String, Deferred<Unit>>()
@@ -84,7 +84,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     val headers = Network.imageHeaders(poster, referer(card.url))
                     if (NoodleCoverCache.cached(card.url, home = true) == null) {
                         ImagePrefetch.warm(poster, headers)
-                        RequestLimits.optional(4800) { resolveHomePoster(card.url, poster, headers) }
+                        RequestLimits.optional(6500) { resolveHomePoster(card.url, poster, headers) }
                     }
                 }
                 Unit
@@ -120,9 +120,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private suspend fun homeResponses(cards: List<VideoCard>): List<SearchResponse> {
         val candidates = cards.filter(::allowsHomeCard)
-        warmHomeCovers(candidates)
-        val leading = candidates.take(6).mapNotNull(::coverDownload)
-        if (leading.isNotEmpty()) withTimeoutOrNull(1150) { leading.awaitAll() }
+        if (homeCache != null) {
+            val downloads = candidates.mapNotNull(::coverDownload)
+            if (downloads.isNotEmpty()) withTimeoutOrNull(4200) { downloads.awaitAll() }
+        }
         val markedAt = System.nanoTime()
         val responses = candidates.map { card ->
             val local = NoodleCoverCache.cached(card.url, home = true)
@@ -150,10 +151,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     if (!cards.isNullOrEmpty()) {
                         val reviewed = reviewHomeCards(cards, 2000)
                         val downloads = warmHomeCovers(reviewed)
-                        withTimeoutOrNull(1750) { downloads?.await() }
+                        withTimeoutOrNull(7000) { downloads?.await() }
                         val current = cache.read(section)
                         fun readyCount(cards: List<VideoCard>) =
-                            cards.count { NoodleCoverCache.cached(it.url, home = true) != null }.coerceAtMost(12)
+                            cards.count { NoodleCoverCache.cached(it.url, home = true) != null }
                         if (readyCount(reviewed) >= readyCount(current?.cards.orEmpty())) {
                             cache.write(section, next, reviewed.map { card ->
                                 card.copy(poster = NoodlePosters.homeListingImage(card.url, card.poster))
@@ -377,7 +378,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String? =
         NoodlePosters.resolve(this, url, poster, headers)
     override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
-        NoodlePosters.resolve(this, url, poster, headers, fastHome = fastHomeCovers)
+        NoodlePosters.resolve(this, url, poster, headers, fastHome = fastHomeCovers) {
+            document(PageRequest(url, headers = mapOf("Cache-Control" to "no-cache")))
+        }
     override fun rememberNoodlePosters(url: String, page: Document) {
         NoodlePosters.remember(url, page)
     }
