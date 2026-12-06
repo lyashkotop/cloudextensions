@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
+    private val homePosterPermits = Semaphore(6)
 
     // Prepare a different page for the next visit without changing the current scroll order.
     private fun prepareNextVisit(section: String, shown: Int) {
@@ -75,13 +77,21 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     val cards = RequestLimits.optional(8000) { homeCards(section, next) }
                     if (!cards.isNullOrEmpty()) {
                         val reviewed = reviewHomeCards(cards, 2000)
-                        cache.write(section, next, reviewed)
-                        coroutineScope {
-                            reviewed.take(4).map { card -> async {
-                                RequestLimits.optional(4_500L) {
-                                    resolveHomePoster(card.url, card.poster, Network.headers(referer(card.url)))
-                                }
-                            } }.awaitAll()
+                        val ready = AtomicInteger()
+                        withTimeoutOrNull(10_000L) {
+                            coroutineScope {
+                                reviewed.map { card -> async {
+                                    val poster = homePosterPermits.withPermit {
+                                        RequestLimits.optional(4_500L) {
+                                            resolveHomePoster(card.url, card.poster, Network.headers(referer(card.url)))
+                                        }
+                                    }
+                                    if (poster?.startsWith("file:") == true) ready.incrementAndGet()
+                                } }.awaitAll()
+                            }
+                        }
+                        if (reviewed.isNotEmpty() && ready.get() * 4 >= reviewed.size * 3) {
+                            cache.write(section, next, reviewed)
                         }
                     }
                 }
