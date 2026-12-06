@@ -54,7 +54,7 @@ private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
 private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
 private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
 private const val LISTING_TIMEOUT_MS = 22_000L
-private const val NOODLE_HOME_TIMEOUT_MS = 32_000L
+private const val NOODLE_HOME_COVER_BUDGET_MS = 1_650L
 private val slowFirstPageSources = setOf(
     "Vpoisk", "BoundHub", "ThisVid", "HcBDSMX", "XRares", "PornoRussia",
     "SickR", "Huyamba", "ProstoPorno", "Strip2",
@@ -552,14 +552,12 @@ class ReliableProvider(
         return response
     }
 
-    private val homeTimeoutMs get() = if (preferRussianSearch) NOODLE_HOME_TIMEOUT_MS else LISTING_TIMEOUT_MS
-
-    override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", homeTimeoutMs) {
+    override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse = RequestLimits.required("Главная", LISTING_TIMEOUT_MS) {
         if (source is OfflineCatalogue) {
             return@required source.getMainPage(page, request) ?: newHomePageResponse(emptyList(), false)
         }
         if (quickHomepage) return@required browseHome(page, request)
-        val deadline = System.nanoTime() + homeTimeoutMs * 1_000_000L
+        val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * 1_000_000L
         val fastDomashka = providerId == "Domashka"
         val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
         val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
@@ -573,8 +571,11 @@ class ReliableProvider(
                 async {
                     if (preferRussianSearch && source is NoodlePosterSource) {
                         val visible = cards(row.list, expandTitles = false, warmPosters = false).map(::cachedSearchPoster)
-                        val remaining = remainingMillis(deadline) - 500L
-                        val ready = RequestLimits.optional(remaining) { prepareNoodleSearchPosters(visible, budgetMs = (remaining - 5_000L).coerceAtLeast(1L)) } ?: visible.map(::cachedSearchPoster)
+                        val budget = minOf(NOODLE_HOME_COVER_BUDGET_MS, remainingMillis(deadline) - 500L)
+                        val ready = SearchPosters.prepareAll(visible, budget, ::repairSearchPoster).map(::cachedSearchPoster)
+                        ready.filterIsInstance<MovieSearchResponse>()
+                            .filterNot { it.posterUrl?.startsWith("file:") == true }
+                            .forEach(::queuePoster)
                         return@async row.copy(list = ready)
                     }
                     if (fastHome) {
