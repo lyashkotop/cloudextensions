@@ -17,6 +17,7 @@ class SickRProvider: RussianProvider(SiteSpec(
  sections=listOf(Section("Latest","/"),Section("Popular","/most-popular/"))
 )) {
     override var lang = "en"
+    override val requiresSearchReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/ru/search/")

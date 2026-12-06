@@ -108,6 +108,7 @@ object ContentPolicy {
         "BDSMX" to setOf("femdom"),
         "BoundHub" to setOf("gags"),
         "HurtSex" to setOf("fat"),
+        "SickR" to setOf("prolapse"),
         "Strip2" to setOf("дрока члена", "дрочка члена"),
     )
     private val blockedDescription = Regex("""(?iu)(?<![\p{L}\p{N}])hentai(?![\p{L}\p{N}])""")

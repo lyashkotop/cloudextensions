@@ -64,6 +64,10 @@ fun main(args:Array<String>) {
     verify(!ContentPolicy.accepts("Example", listOf("#FAT"), source = "HurtSex") &&
         ContentPolicy.accepts("Fat", listOf("fatty"), source = "HurtSex") &&
         ContentPolicy.accepts("Example", listOf("fat"), source = "Xnxx"), "HurtSex blocks the exact fat tag")
+    verify(!ContentPolicy.accepts("Example", listOf("#Prolapse"), source = "SickR") &&
+        ContentPolicy.accepts("Prolapse", listOf("other"), source = "SickR") &&
+        ContentPolicy.accepts("Example", listOf("prolapse"), source = "SickJunk"),
+        "SickR blocks the exact prolapse tag only")
     verify(!ContentPolicy.accepts("Wanking", source = "BDSMStreak") &&
         !ContentPolicy.accepts("Example", listOf("Wanking"), source = "BDSMStreak") &&
         !ContentPolicy.accepts("Example", description = "A wanking example", source = "BDSMStreak") &&
