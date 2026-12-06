@@ -10,6 +10,8 @@ interface NoodlePosterSource : PosterSource {
 
     fun listingPoster(poster: String?): String? = poster
     fun cachedCover(url: String): String? = null
+    fun cachedHomeThumbnail(url: String): String? = null
+    fun isRecentHomeCard(url: String): Boolean = false
 
     suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList? = null
 

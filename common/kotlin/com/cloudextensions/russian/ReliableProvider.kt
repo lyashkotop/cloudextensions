@@ -1426,10 +1426,12 @@ class ReliableProvider(
             }
         }
         if(result is MovieLoadResponse) {
-            val headers = Network.imageHeaders(result.posterUrl, url) + result.posterHeaders.orEmpty()
             val provider = source as? PosterSource
-            val existing = result.posterUrl
-            val local = (provider as? NoodlePosterSource)?.cachedCover(url)
+            val noodle = provider as? NoodlePosterSource
+            val fromHome = noodle?.isRecentHomeCard(url) == true
+            val existing = if (fromHome) noodle?.listingPoster(result.posterUrl) ?: result.posterUrl else result.posterUrl
+            val headers = Network.imageHeaders(existing, url) + result.posterHeaders.orEmpty()
+            val local = noodle?.cachedCover(url) ?: if (fromHome) noodle?.cachedHomeThumbnail(url) else null
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
             val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {
@@ -1437,7 +1439,8 @@ class ReliableProvider(
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
-                    provider is NoodlePosterSource && !background -> 4_800L
+                    fromHome -> 350L
+                    noodle != null && !background -> 4_800L
                     needsReplacement -> 1_600L
                     else -> EXISTING_POSTER_REPAIR_MS
                 }

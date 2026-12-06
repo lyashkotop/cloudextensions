@@ -87,6 +87,9 @@ internal object NoodlePosters {
         return imageSources(image).first().also { preferred -> wrappedListingImages[preferred] = image }
     }
 
+    fun hasDirectThumbnail(image: String?): Boolean = image != null &&
+        (originalImage(image) != null || wrappedListingImages.containsKey(image))
+
     private fun imageSources(image: String): List<String> {
         val original = originalImage(image) ?: image
         val mirror = original.toHttpUrlOrNull()?.takeIf { legacyVkHost.matches(it.host) }

@@ -6,9 +6,11 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -63,34 +65,56 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
     private val homeCoverPermits = Semaphore(6)
-    private val warmingHomeCovers = ConcurrentHashMap.newKeySet<String>()
+    private val homeLookAheadPermits = Semaphore(2)
+    private val recentHomeCards = Collections.synchronizedMap(BoundedMap<String, Long>(512))
+    private val homeCoverDownloads = ConcurrentHashMap<String, Deferred<Unit>>()
+    private val homeLookAhead = ConcurrentHashMap<String, Deferred<List<VideoCard>?>>()
 
-    private fun warmHomeCovers(cards: List<VideoCard>) {
-        if (homeCache == null) return
-        refreshScope.launch {
-            for (batch in cards.chunked(6)) {
-                coroutineScope {
-                    for (card in batch) {
-                        val key = NoodleCatalogue.identity(card.url)
-                        if (NoodleCoverCache.cached(card.url, home = true) != null || !warmingHomeCovers.add(key)) continue
-                        launch {
-                            try {
-                                homeCoverPermits.withPermit {
-                                    val poster = NoodlePosters.listingImage(card.poster)
-                                    resolveHomePoster(card.url, poster, Network.headers(referer(card.url)))
-                                }
-                            } finally {
-                                warmingHomeCovers.remove(key)
-                            }
-                        }
+    private fun coverDownload(card: VideoCard): Deferred<Unit>? {
+        if (NoodleCoverCache.cached(card.url, home = true) != null) return null
+        val key = NoodleCatalogue.identity(card.url)
+        val download = homeCoverDownloads.computeIfAbsent(key) {
+            refreshScope.async {
+                homeCoverPermits.withPermit {
+                    val poster = NoodlePosters.listingImage(card.poster)
+                    RequestLimits.optional(5000) {
+                        resolveHomePoster(card.url, poster, Network.headers(referer(card.url)))
                     }
                 }
+                Unit
             }
+        }
+        download.invokeOnCompletion { homeCoverDownloads.remove(key, download) }
+        return download
+    }
+
+    private fun warmHomeCovers(cards: List<VideoCard>): List<Deferred<Unit>> {
+        if (homeCache == null) return emptyList()
+        val leading = cards.take(6).mapNotNull(::coverDownload)
+        if (cards.size > 6) refreshScope.launch {
+            leading.awaitAll()
+            for (batch in cards.drop(6).chunked(6)) batch.mapNotNull(::coverDownload).awaitAll()
+        }
+        return leading
+    }
+
+    private fun prepareNextScrollPage(section: String, number: Int?) {
+        if (homeCache == null || number == null) return
+        homeLookAhead.remove(section)?.cancel()
+        homeLookAhead[section] = refreshScope.async {
+            delay(750)
+            val next = homeLookAheadPermits.withPermit {
+                RequestLimits.optional(5500) { homeCards(section, number) }
+            }
+            if (next != null) warmHomeCovers(next)
+            next
         }
     }
 
     private fun homeResponses(cards: List<VideoCard>, prioritizeCached: Boolean = true): List<SearchResponse> {
+        val markedAt = System.nanoTime()
         val responses = cards.map { card ->
+            recentHomeCards[NoodleCatalogue.identity(card.url)] = markedAt
             val local = NoodleCoverCache.cached(card.url, home = true)
             newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
                 posterUrl = local ?: NoodlePosters.listingImage(card.poster)
@@ -114,8 +138,12 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     val cards = RequestLimits.optional(8000) { homeCards(section, next) }
                     if (!cards.isNullOrEmpty()) {
                         val reviewed = reviewHomeCards(cards, 2000)
-                        cache.write(section, next, reviewed)
-                        warmHomeCovers(reviewed.take(6))
+                        val leading = warmHomeCovers(reviewed)
+                        withTimeoutOrNull(1750) { leading.awaitAll() }
+                        val current = cache.read(section)
+                        fun readyCount(cards: List<VideoCard>) =
+                            cards.count { NoodleCoverCache.cached(it.url, home = true) != null }.coerceAtMost(6)
+                        if (readyCount(reviewed) >= readyCount(current?.cards.orEmpty())) cache.write(section, next, reviewed)
                     }
                 }
             } finally {
@@ -158,6 +186,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 prepareNextVisit(section.data, cached.number)
                 val visible = cached.cards.filter(::allowsHomeCard)
                 warmHomeCovers(visible)
+                prepareNextScrollPage(section.data, homeOrders[section.data]?.getOrNull(1))
                 return@page homeResponses(visible)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
@@ -168,15 +197,24 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }!!
             val sourcePage = order.getOrNull(page - 1) ?: page
             if (page != 1) {
-                val listed = homeCards(section.data, sourcePage)
+                val prepared = if (page == 2) homeLookAhead.remove(section.data) else null
+                val listed = prepared?.let { withTimeoutOrNull(250) { it.await() } }
+                    ?: homeCards(section.data, sourcePage)
                 warmHomeCovers(listed)
                 return@page homeResponses(listed, prioritizeCached = false)
             }
             val (shownPage, listed) = firstHomePage(section.data, sourcePage)
             if (shownPage != sourcePage) homeOrders[section.data] = listOf(1) + (2..9).shuffled()
 
-            warmHomeCovers(listed)
-            val reviewed = reviewHomeCards(listed, 350)
+            val leading = warmHomeCovers(listed)
+            val reviewed = coroutineScope {
+                val review = async { reviewHomeCards(listed, 350) }
+                if (listed.take(6).any { NoodlePosters.hasDirectThumbnail(it.poster) }) {
+                    withTimeoutOrNull(750) { leading.awaitAll() }
+                }
+                review.await()
+            }
+            prepareNextScrollPage(section.data, homeOrders[section.data]?.getOrNull(1))
             if (reviewed.isNotEmpty()) {
                 refreshScope.launch {
                     homeCache?.write(section.data, shownPage, reviewed)
@@ -315,6 +353,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
     override fun listingPoster(poster: String?): String? = NoodlePosters.listingImage(poster)
     override fun cachedCover(url: String): String? = NoodleCoverCache.cached(url)
+    override fun cachedHomeThumbnail(url: String): String? = NoodleCoverCache.cached(url, home = true)
+    override fun isRecentHomeCard(url: String): Boolean = recentHomeCards[NoodleCatalogue.identity(url)]?.let {
+        System.nanoTime() - it < 120_000_000_000L
+    } == true
     override suspend fun resolvePoster(url: String, poster: String?, headers: Map<String, String>): String? =
         NoodlePosters.resolve(this, url, poster, headers)
     override suspend fun resolveHomePoster(url: String, poster: String?, headers: Map<String, String>): String? =
