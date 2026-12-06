@@ -8,21 +8,25 @@ internal object NoodleCoverCache {
     private const val MAX_CACHED_POSTERS = 192
     private val cleanup = Any()
 
-    fun cached(video: String): String? = destination(video)?.takeIf { it.isFile && it.length() > 0 }
-        ?.posterUrl()
+    fun cached(video: String, home: Boolean = false): String? =
+        cachedFile(video, thumbnail = false) ?: if (home) cachedFile(video, thumbnail = true) else null
+
+    private fun cachedFile(video: String, thumbnail: Boolean): String? =
+        destination(video, thumbnail)?.takeIf { it.isFile && it.length() > 0 }?.posterUrl()
 
     private fun File.posterUrl() = toURI().toASCIIString().replaceFirst("file:/", "file:///")
 
-    private fun destination(video: String): File? {
+    private fun destination(video: String, thumbnail: Boolean): File? {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
         val key = MessageDigest.getInstance("SHA-256").digest(NoodleCatalogue.identity(video).toByteArray())
             .joinToString("") { "%02x".format(it) }
-        return File(File(cache, "cloudextensions-noodle-original-covers"), "$key.jpg")
+        val folder = if (thumbnail) "cloudextensions-noodle-home-thumbnails" else "cloudextensions-noodle-original-covers"
+        return File(File(cache, folder), "$key.jpg")
     }
 
-    fun saveCover(video: String, jpeg: ByteArray) {
+    fun saveCover(video: String, jpeg: ByteArray, thumbnail: Boolean) {
         if (jpeg.size < 3 || jpeg[0] != 0xff.toByte() || jpeg[1] != 0xd8.toByte() || jpeg[2] != 0xff.toByte()) return
-        val destination = destination(video) ?: return
+        val destination = destination(video, thumbnail) ?: return
         val folder = destination.parentFile ?: return
         if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) return
         val temp = File.createTempFile("poster-", ".tmp", folder)

@@ -62,6 +62,45 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
+    private val homeCoverPermits = Semaphore(6)
+    private val warmingHomeCovers = ConcurrentHashMap.newKeySet<String>()
+
+    private fun warmHomeCovers(cards: List<VideoCard>) {
+        if (homeCache == null) return
+        refreshScope.launch {
+            for (batch in cards.chunked(6)) {
+                coroutineScope {
+                    for (card in batch) {
+                        val key = NoodleCatalogue.identity(card.url)
+                        if (NoodleCoverCache.cached(card.url, home = true) != null || !warmingHomeCovers.add(key)) continue
+                        launch {
+                            try {
+                                homeCoverPermits.withPermit {
+                                    val poster = NoodlePosters.listingImage(card.poster)
+                                    resolveHomePoster(card.url, poster, Network.headers(referer(card.url)))
+                                }
+                            } finally {
+                                warmingHomeCovers.remove(key)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun homeResponses(cards: List<VideoCard>, prioritizeCached: Boolean = true): List<SearchResponse> {
+        val responses = cards.map { card ->
+            val local = NoodleCoverCache.cached(card.url, home = true)
+            newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
+                posterUrl = local ?: NoodlePosters.listingImage(card.poster)
+                posterHeaders = if (local != null) emptyMap() else Network.headers(referer(card.url))
+            }
+        }
+        if (!prioritizeCached) return responses
+        val (ready, pending) = responses.partition { it.posterUrl?.startsWith("file:") == true }
+        return ready + pending
+    }
 
     // Prepare a different page for the next visit without changing the current scroll order.
     private fun prepareNextVisit(section: String, shown: Int) {
@@ -73,7 +112,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 refreshPermits.withPermit {
                     val next = (1..9).filter { it != shown }.random()
                     val cards = RequestLimits.optional(8000) { homeCards(section, next) }
-                    if (!cards.isNullOrEmpty()) cache.write(section, next, reviewHomeCards(cards, 2000))
+                    if (!cards.isNullOrEmpty()) {
+                        val reviewed = reviewHomeCards(cards, 2000)
+                        cache.write(section, next, reviewed)
+                        warmHomeCovers(reviewed.take(6))
+                    }
                 }
             } finally {
                 refreshing.remove(section)
@@ -113,7 +156,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             if (cached != null) {
                 homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
                 prepareNextVisit(section.data, cached.number)
-                return@page cached.cards.filter(::allowsHomeCard).map(::response)
+                val visible = cached.cards.filter(::allowsHomeCard)
+                warmHomeCovers(visible)
+                return@page homeResponses(visible)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
                 if (page != 1 && previous != null) previous
@@ -122,22 +167,49 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 }
             }!!
             val sourcePage = order.getOrNull(page - 1) ?: page
-            if (page != 1) return@page homeCards(section.data, sourcePage).map(::response)
-            val videos = if (sourcePage == 1) {
-                homeCards(section.data, sourcePage)
-            } else {
-                RequestLimits.optional(8000) { homeCards(section.data, sourcePage) }.orEmpty()
+            if (page != 1) {
+                val listed = homeCards(section.data, sourcePage)
+                warmHomeCovers(listed)
+                return@page homeResponses(listed, prioritizeCached = false)
             }
-            // Recover when a random page has moved or is slow to respond.
-            val shownPage = if (videos.isEmpty() && sourcePage != 1) 1 else sourcePage
+            val (shownPage, listed) = firstHomePage(section.data, sourcePage)
             if (shownPage != sourcePage) homeOrders[section.data] = listOf(1) + (2..9).shuffled()
-            val listed = if (shownPage == sourcePage) videos else homeCards(section.data, shownPage)
-            val reviewed = reviewHomeCards(listed, 1000)
-            homeCache?.write(section.data, shownPage, reviewed)
-            if (reviewed.isNotEmpty()) prepareNextVisit(section.data, shownPage)
-            reviewed.map(::response)
+
+            warmHomeCovers(listed)
+            val reviewed = reviewHomeCards(listed, 350)
+            if (reviewed.isNotEmpty()) {
+                refreshScope.launch {
+                    homeCache?.write(section.data, shownPage, reviewed)
+                    prepareNextVisit(section.data, shownPage)
+                }
+            }
+            homeResponses(reviewed)
         }
         return newHomePageResponse(section.name,cards,cards.isNotEmpty())
+    }
+
+    private suspend fun firstHomePage(section: String, randomPage: Int): Pair<Int, List<VideoCard>> = coroutineScope {
+        if (randomPage == 1) return@coroutineScope 1 to homeCards(section, 1)
+
+        suspend fun fetch(page: Int) = RequestLimits.optional(7000) { homeCards(section, page) }
+        val random = async { fetch(randomPage) }
+        val first = async {
+            delay(950)
+            fetch(1)
+        }
+        val (page, cards) = select {
+            random.onAwait { randomPage to it }
+            first.onAwait { 1 to it }
+        }
+        val other = if (page == randomPage) first else random
+        if (!cards.isNullOrEmpty()) {
+            other.cancel()
+            return@coroutineScope page to cards
+        }
+        val remaining = other.await()
+        if (remaining != null) return@coroutineScope (if (page == randomPage) 1 else randomPage) to remaining
+        if (cards != null) return@coroutineScope page to cards
+        throw ErrorLoadingException("Noodle Magazine: каталог не ответил для раздела «$section»")
     }
 
     private fun allowsHomeCard(card: VideoCard): Boolean =

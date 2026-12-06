@@ -12,7 +12,6 @@ import org.jsoup.nodes.Document
 import java.net.URI
 import java.util.Collections
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -35,12 +34,14 @@ internal object NoodlePosters {
     private val coverChecks = Semaphore(8)
     private val checkedCovers = Collections.synchronizedMap(BoundedMap<String, Pair<Long, Boolean>>(512))
 
-    private suspend fun usableImage(url: String, headers: Map<String, String>, timeout: Long = 1250L, video: String? = null): Boolean? {
+    private suspend fun usableImage(
+        url: String, headers: Map<String, String>, timeout: Long, video: String?, thumbnail: Boolean,
+    ): Boolean? {
         // The JVM probe can inspect HTTP, but only Android can decode and inspect the pixels.
         if (ImagePrefetch.cacheDirectory() == null) return PosterRequests.check(url, headers, timeout)
         fun cached() = checkedCovers[url]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
-        }?.second?.takeIf { !it || video == null || NoodleCoverCache.cached(video) != null }
+        }?.second?.takeIf { !it || video == null || NoodleCoverCache.cached(video, home = thumbnail) != null }
         cached()?.let { return it }
         return coverChecks.withPermit {
             cached()?.let { return@withPermit it }
@@ -62,7 +63,7 @@ internal object NoodlePosters {
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, reduced) ?: return@read false
                     try {
                         with(NoodleCoverCache) {
-                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes) }
+                            bitmap.usableAsCover().also { if (it && video != null) saveCover(video, bytes, thumbnail) }
                         }
                     } finally { bitmap.recycle() }
                 }
@@ -117,7 +118,8 @@ internal object NoodlePosters {
     suspend fun resolve(
         source: NoodlePosterSource, url: String, poster: String?, headers: Map<String, String>, fastHome: Boolean = false,
     ): String? {
-        NoodleCoverCache.cached(url)?.let { return it }
+        NoodleCoverCache.cached(url, home = fastHome)?.let { return it }
+        if (poster?.startsWith("file:") == true) return poster
         val saved = alternatives[NoodleCatalogue.identity(url)]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
         }?.second
@@ -132,13 +134,14 @@ internal object NoodlePosters {
                 tried += image
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
-                    results.send(image to usableImage(image, requestHeaders, timeout, video = url.takeIf { cacheOriginal }))
+                    val cacheVideo = url.takeIf { cacheOriginal || fastHome }
+                    results.send(image to usableImage(image, requestHeaders, timeout, cacheVideo, thumbnail = !cacheOriginal))
                 }
             }
             try {
                 repeat(checks.size) {
                     val (image, available) = results.receive()
-                    if (available == true) return@coroutineScope NoodleCoverCache.cached(url) ?: image
+                    if (available == true) return@coroutineScope NoodleCoverCache.cached(url, home = fastHome) ?: image
                     if (available == null && !isProxy(image)) pending += image
                 }
                 if (pendingDirect == null) pendingDirect = images.firstOrNull(pending::contains)
@@ -158,17 +161,10 @@ internal object NoodlePosters {
                 ?: pendingDirect ?: listingImage(poster)
         }
 
-        // Keep the fast catalogue image on the home page and probe detail only as a fallback.
-        val quickCheck = poster != null && imageSources(poster).size == 1 && saved == null
-        return coroutineScope {
-            val detail = if (saved == null && !quickCheck) async { detailImages(2300) } else null
-            verified(listOfNotNull(poster), if (quickCheck) 700 else 900, cacheOriginal = false)?.let {
-                detail?.cancel()
-                return@coroutineScope it
-            }
-            verified(detail?.await() ?: detailImages(1800), 1100, cacheOriginal = true)
-                ?: pendingDirect ?: listingImage(poster)
-        }
+        // Start with the small listing image to leave catalogue connections free for the home rows.
+        return verified(listOfNotNull(poster), 650, cacheOriginal = false)
+            ?: verified(detailImages(1700), 1100, cacheOriginal = true)
+            ?: pendingDirect ?: listingImage(poster)
     }
 
     private fun isProxy(image: String): Boolean = image.toHttpUrlOrNull()?.host == IMAGE_PROXY
