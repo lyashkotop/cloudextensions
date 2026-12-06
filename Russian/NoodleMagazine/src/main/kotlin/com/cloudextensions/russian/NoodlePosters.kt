@@ -162,7 +162,8 @@ internal object NoodlePosters {
         }
 
         // Start with the small listing image to leave catalogue connections free for the home rows.
-        return verified(listOfNotNull(poster), 650, cacheOriginal = false)
+        val listingBudget = if (poster != null && imageSources(poster).any(::isProxy)) 1800L else 650L
+        return verified(listOfNotNull(poster), listingBudget, cacheOriginal = false)
             ?: verified(detailImages(1700), 1100, cacheOriginal = true)
             ?: pendingDirect ?: listingImage(poster)
     }
