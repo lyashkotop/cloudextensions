@@ -92,14 +92,6 @@ internal object NoodlePosters {
         }
     }
 
-    fun importHomeThumbnail(video: String, poster: String?) {
-        if (poster == null) return
-        for (image in imageSources(poster)) {
-            val downloaded = NoodleHostCoverCache.read(image) ?: continue
-            if (saveIfUsable(downloaded, video, thumbnail = true) && NoodleCoverCache.cached(video, home = true) != null) return
-        }
-    }
-
     private fun originalImage(poster: String): String? {
         val uri = try { URI(poster) } catch (_: java.net.URISyntaxException) { return null }
         if (uri.host != IMAGE_PROXY) return null
