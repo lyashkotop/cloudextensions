@@ -8,9 +8,5 @@
   "description": "Noodle Magazine — Kotlin: native search pagination, source metadata, recommendations and quality labels.",
   "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/NoodleMagazine.png",
   "runtime": "kotlin",
-  "displayFlag": "🇷🇺",
-  "rollback": {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/225206000adc23e829089a0d6ad35497ffc41df6/packages/Russian/369/NoodleMagazine.cs3",
-    "sha256": "50c29a3a462975c82dd8874670535da2e40b8ec2ba69290e7498c999df57fabc"
-  }
+  "displayFlag": "🇷🇺"
 }

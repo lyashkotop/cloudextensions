@@ -7,7 +7,6 @@ import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +30,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val descriptionFooter = Regex("""(?iu)(?:^|\s+)watch\s+sex\s+video\b.*?\bonline[.!…]?\s*$""")
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
-    private val homePosterPermits = Semaphore(12)
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
@@ -90,22 +88,13 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         else "$mainUrl/"
     }
 
-    private suspend fun document(request: PageRequest, home: Boolean = false, language: String = "ru"): Document {
-        val accept = if (language == "en") "en-US,en;q=0.9" else Network.RUSSIAN_LANGUAGE
-        val localized = request.copy(headers = request.headers + mapOf("Cookie" to "ui_lang=$language", "Accept-Language" to accept))
+    private suspend fun document(request: PageRequest, home: Boolean = false): Document {
+        val localized = request.copy(headers = mapOf("Cookie" to "ui_lang=ru", "Accept-Language" to Network.RUSSIAN_LANGUAGE))
         val referer = referer(request.url)
         return if (home) Network.cataloguePage(localized, referer) else Network.page(localized, referer)
     }
     private fun response(card:VideoCard):SearchResponse=newMovieSearchResponse(card.title,card.url,TvType.NSFW){posterUrl=card.poster;posterHeaders=Network.headers(referer(card.url))}
-    private suspend fun results(query: String, page: Int): List<SearchResponse> {
-        val english = query.any { it in 'A'..'Z' || it in 'a'..'z' } && query.none { it in 'А'..'я' || it == 'Ё' || it == 'ё' }
-        val language = if (english) "en" else "ru"
-        val origin = if (!english && mainUrl == "https://tyler-brown.com") homeOrigin else mainUrl
-        val request = route(query, page, origin)
-        val result = RequestLimits.optional(5000) { document(request, language = language) }
-            ?: document(route(query, page, homeMirror), language = language)
-        return Metadata.searchCards(result, spec.copy(titleLanguage = language), request).map(::response)
-    }
+    private suspend fun results(query:String,page:Int):List<SearchResponse>{val request=route(query,page);return Metadata.searchCards(document(request),spec,request).map(::response)}
     override suspend fun getMainPage(page:Int,request:MainPageRequest):HomePageResponse {
         val section = mainPage.firstOrNull { it.data == request.data }
         if (page < 1 || section == null) return newHomePageResponse(emptyList(), false)
@@ -114,7 +103,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             if (cached != null) {
                 homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
                 prepareNextVisit(section.data, cached.number)
-                return@page prepareHomePosters(cached.cards.filter(::allowsHomeCard)).map(::response)
+                return@page cached.cards.filter(::allowsHomeCard).map(::response)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
                 if (page != 1 && previous != null) previous
@@ -123,7 +112,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 }
             }!!
             val sourcePage = order.getOrNull(page - 1) ?: page
-            if (page != 1) return@page prepareHomePosters(homeCards(section.data, sourcePage)).map(::response)
+            if (page != 1) return@page homeCards(section.data, sourcePage).map(::response)
             val videos = if (sourcePage == 1) {
                 homeCards(section.data, sourcePage)
             } else {
@@ -133,7 +122,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             val shownPage = if (videos.isEmpty() && sourcePage != 1) 1 else sourcePage
             if (shownPage != sourcePage) homeOrders[section.data] = listOf(1) + (2..9).shuffled()
             val listed = if (shownPage == sourcePage) videos else homeCards(section.data, shownPage)
-            val reviewed = prepareHomePosters(reviewHomeCards(listed, 1000))
+            val reviewed = reviewHomeCards(listed, 1000)
             homeCache?.write(section.data, shownPage, reviewed)
             if (reviewed.isNotEmpty()) prepareNextVisit(section.data, shownPage)
             reviewed.map(::response)
@@ -143,15 +132,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private fun allowsHomeCard(card: VideoCard): Boolean =
         ContentPolicy.accepts(card.title, card.tags, source = "NoodleMagazine")
-
-    private suspend fun prepareHomePosters(cards: List<VideoCard>): List<VideoCard> = coroutineScope {
-        cards.map { card -> async {
-            val poster = RequestLimits.optional(posterTimeoutMs) {
-                homePosterPermits.withPermit { resolveHomePoster(card.url, card.poster) }
-            }
-            card.copy(poster = poster ?: card.poster)
-        } }.awaitAll()
-    }
 
     private suspend fun reviewHomeCards(cards: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
         if (cards.isEmpty()) return@coroutineScope cards
@@ -252,33 +232,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
     override suspend fun posterPage(url: String): Document = document(PageRequest(url))
 
-    private suspend fun resolveHomePoster(url: String, poster: String?): String? {
-        val listing = Metadata.imageUrl(url, poster)
-        val referer = referer(url)
-        if (listing != null && PosterRequests.available(listing, Network.imageHeaders(listing, referer), 900L)) {
-            return listing
-        }
-
-        val page = RequestLimits.optional(2_800L) { posterPage(url) } ?: return listing
-        // A detail URL may redirect between mirrors. Reject redirects to a different video.
-        if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(url)) return listing
-        val declared = page.select("meta[property=og:image], meta[name=og:image], video[poster], link[rel=image_src]")
-            .map { it.attr("content").ifBlank { it.attr("poster").ifBlank { it.attr("href") } } }
-        val candidates = (declared + Metadata.detail(page, spec).poster)
-            .mapNotNull { Metadata.imageUrl(page.baseUri(), it) }.distinct()
-        for (candidate in candidates) {
-            if (candidate != listing && PosterRequests.available(candidate, Network.imageHeaders(candidate, referer), 900L)) {
-                return candidate
-            }
-        }
-        return listing
-    }
-
-    override suspend fun searchMetadata(url: String): VideoDetail {
-        val page = document(PageRequest(url))
-        rememberNoodlePosters(url, page)
-        return Metadata.detail(page, spec)
-    }
+    override suspend fun searchMetadata(url: String): VideoDetail = Metadata.detail(document(PageRequest(url)), spec)
     override suspend fun fullTitle(url:String):String? = searchMetadata(url).title
     override suspend fun load(url:String):LoadResponse {
         val page=document(PageRequest(url));val detail=Metadata.detail(page,spec)
@@ -293,7 +247,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(2)
                 .ifEmpty { listOf(detail.title).filter { it.count(Char::isLetter) >= 8 } }
             related = coroutineScope {
-                val matches = terms.map { tag -> async { RequestLimits.optional(950) { results(tag, 1) }.orEmpty() } }
+                val matches = terms.map { term -> async { RequestLimits.optional(1300) { results(term, 1) }.orEmpty() } }
                     .awaitAll().flatten()
                 NoodleCatalogue.distinct(matches, url)
             }

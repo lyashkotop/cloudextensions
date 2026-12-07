@@ -79,7 +79,7 @@ private const val EXISTING_POSTER_REPAIR_MS = 250L
 private val cardPrefetchSlots = Semaphore(2)
 
 /** UI request bounds and one real preview shared by the search and detail response. */
-class ReliableProvider(
+open class ReliableProvider(
     private val source: MainAPI,
     private val providerId: String? = (source as? RussianProvider)?.spec?.id,
 ): MainAPI() {
