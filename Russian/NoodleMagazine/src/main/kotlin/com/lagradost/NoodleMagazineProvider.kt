@@ -31,7 +31,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homeDetailPermits = Semaphore(4)
     private val homePosters = NoodleHomePosters(cacheDirectory) { url -> document(PageRequest(url), home = true) }
     private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val nextHomePermits = Semaphore(2)
+    private val nextHomePermits = Semaphore(4)
     private val nextHomePages = ConcurrentHashMap<String, Deferred<Pair<Int, List<VideoCard>>?>>()
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
@@ -126,11 +126,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val previous = current.mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
         nextHomePages[section] = nextHomeScope.async {
             delay(900)
-            nextHomePermits.withPermit {
-                RequestLimits.optional(7500) {
-                    randomFirstPage(section, unseen, previous)?.let { (number, listed) ->
-                        number to prepareHomeCards(listed, previous, background = true)
-                    }
+            RequestLimits.optional(7500) {
+                val page = nextHomePermits.withPermit { randomFirstPage(section, unseen, previous) }
+                page?.let { (number, listed) ->
+                    number to prepareHomeCards(listed, previous, background = true)
                 }
             }
         }
