@@ -90,7 +90,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     val headers = Network.imageHeaders(poster, referer(card.url))
                     if (NoodleCoverCache.cached(card.url, home = true) == null) {
                         ImagePrefetch.warm(poster, headers)
-                        RequestLimits.optional(6500) { resolveHomePoster(card.url, poster, headers) }
+                        RequestLimits.optional(if (background) 6500 else 7500) {
+                            resolveHomePoster(card.url, poster, headers)
+                        }
                     }
                 }
                 Unit
@@ -129,7 +131,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         for (card in candidates) recentHomeCards[NoodleCatalogue.identity(card.url)] = markedAt
         if (homeCache != null) {
             val downloads = candidates.mapNotNull { coverDownload(it) }
-            if (downloads.isNotEmpty()) withTimeoutOrNull(4200) { downloads.awaitAll() }
+            if (downloads.isNotEmpty()) withTimeoutOrNull(5600) { downloads.awaitAll() }
         }
         val responses = candidates.map { card ->
             val local = NoodleCoverCache.cached(card.url, home = true)

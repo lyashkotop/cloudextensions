@@ -219,7 +219,14 @@ internal object NoodlePosters {
         }
 
         val ready = coroutineScope {
-            val detail = async { verified(detailImages(2600), 1800, cacheOriginal = true) }
+            val detail = async {
+                val published = detailImages(2600)
+                val displayPoster = homeListingImage(url, poster)
+                if (displayPoster != null) {
+                    ImagePrefetch.warm(displayPoster, Network.replacementImageHeaders(displayPoster, url, headers))
+                }
+                verified(published, 3700, cacheOriginal = true)
+            }
             val listing = async {
                 delay(600)
                 verified(listOfNotNull(poster), 2100, cacheOriginal = false)
