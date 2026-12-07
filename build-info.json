@@ -1,12 +1,12 @@
 {
-  "version": 438,
-  "sourceCommit": "0d134949829e87b6f90f7144ea2e117fa98812a4",
+  "version": 439,
+  "sourceCommit": "35d251fbfc04de1f1778d38141533c3e28b4e871",
   "packageLayout": "versioned",
   "plugins": 35,
   "rebuilt": [
     "NoodleMagazine"
   ],
-  "dexClasses": 15691,
+  "dexClasses": 15706,
   "entryRegistrationsValidated": 35,
   "kotlinProviders": 35
 }
