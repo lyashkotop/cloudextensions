@@ -227,22 +227,14 @@ internal object NoodlePosters {
                 ?: pendingDirect ?: listingImage(poster)
         }
 
-        val player = cdnSize(url, poster, 800)
-        if (player != null) {
-            verified(listOfNotNull(player, cdnSize(url, poster, 320)), 2100, cacheOriginal = true)?.let { return it }
-        }
-
         val ready = coroutineScope {
             val detail = async {
-                val published = detailImages(2600)
-                val displayPoster = homeListingImage(url, poster)
-                if (displayPoster != null) {
-                    ImagePrefetch.warm(displayPoster, Network.replacementImageHeaders(displayPoster, url, headers))
-                }
+                val published = detailImages(3500)
                 verified(published, 3700, cacheOriginal = true)
             }
             val listing = async {
-                verified(listOfNotNull(poster), 2100, cacheOriginal = false)
+                val images = listOfNotNull(cdnSize(url, poster, 800), poster, cdnSize(url, poster, 320))
+                verified(images, 3700, cacheOriginal = false)
             }
             val (first, other) = select {
                 detail.onAwait { it to listing }

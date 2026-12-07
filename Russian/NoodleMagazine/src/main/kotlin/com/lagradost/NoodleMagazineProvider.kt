@@ -64,34 +64,28 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refreshPermits = Semaphore(2)
-    private val homeCoverPermits = Semaphore(12)
-    private val homeDirectCoverPermits = Semaphore(6)
+    private val homeCoverPermits = Semaphore(18)
     private val homeLookAheadPermits = Semaphore(2)
     private val backgroundCoverPermits = Semaphore(3)
     private val recentHomeCards = Collections.synchronizedMap(BoundedMap<String, Long>(512))
-    private val homeCoverDownloads = ConcurrentHashMap<String, Deferred<Unit>>()
+    private val homeCoverDownloads = ConcurrentHashMap<Pair<String, Boolean>, Deferred<Unit>>()
     private data class PreparedHomePage(val number: Int, val cards: Deferred<List<VideoCard>?>)
     private val homeLookAhead = ConcurrentHashMap<String, PreparedHomePage>()
 
     private fun coverDownload(card: VideoCard, background: Boolean = false): Deferred<Unit>? {
         if (NoodleCoverCache.cached(card.url, home = true) != null) return null
-        val key = NoodleCatalogue.identity(card.url)
+        val key = NoodleCatalogue.identity(card.url) to background
         val download = homeCoverDownloads.computeIfAbsent(key) {
             refreshScope.async {
-                val permits = when {
-                    background -> backgroundCoverPermits
-                    NoodlePosters.hasDirectThumbnail(card.poster) -> homeDirectCoverPermits
-                    else -> homeCoverPermits
-                }
+                val permits = if (background) backgroundCoverPermits else homeCoverPermits
                 permits.withPermit {
-                    NoodlePosters.importHomeThumbnail(card.url, card.poster)
-                    val poster = NoodlePosters.homeListingImage(card.url, card.poster)
-                    NoodlePosters.importHomeThumbnail(card.url, poster)
-                    val headers = Network.imageHeaders(poster, referer(card.url))
                     if (NoodleCoverCache.cached(card.url, home = true) == null) {
-                        ImagePrefetch.warm(poster, headers)
-                        RequestLimits.optional(if (background) 6500 else 7500) {
-                            resolveHomePoster(card.url, card.poster, Network.imageHeaders(card.poster, referer(card.url)))
+                        val poster = NoodlePosters.homeListingImage(card.url, card.poster)
+                        NoodlePosters.importHomeThumbnail(card.url, poster)
+                        if (NoodleCoverCache.cached(card.url, home = true) == null) {
+                            RequestLimits.optional(if (background) 6500 else 7500) {
+                                resolveHomePoster(card.url, card.poster, Network.imageHeaders(card.poster, referer(card.url)))
+                            }
                         }
                     }
                 }
@@ -131,7 +125,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         for (card in candidates) recentHomeCards[NoodleCatalogue.identity(card.url)] = markedAt
         if (homeCache != null) {
             val downloads = candidates.mapNotNull { coverDownload(it) }
-            if (downloads.isNotEmpty()) withTimeoutOrNull(5600) { downloads.awaitAll() }
+            if (downloads.isNotEmpty()) withTimeoutOrNull(8500) { downloads.awaitAll() }
         }
         val responses = candidates.map { card ->
             val local = NoodleCoverCache.cached(card.url, home = true)
