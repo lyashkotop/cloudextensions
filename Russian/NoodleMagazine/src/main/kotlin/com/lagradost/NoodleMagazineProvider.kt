@@ -81,6 +81,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 permits.withPermit {
                     NoodlePosters.importHomeThumbnail(card.url, card.poster)
                     val poster = NoodlePosters.homeListingImage(card.url, card.poster)
+                    NoodlePosters.importHomeThumbnail(card.url, poster)
                     val headers = Network.imageHeaders(poster, referer(card.url))
                     if (NoodleCoverCache.cached(card.url, home = true) == null) {
                         ImagePrefetch.warm(poster, headers)
@@ -396,6 +397,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     override suspend fun load(url:String):LoadResponse {
         val page=document(PageRequest(url));val detail=Metadata.detail(page,spec)
         rememberNoodlePosters(url, page)
+        val poster = if (isRecentHomeCard(url)) {
+            NoodlePosters.homeListingImage(url, detail.poster)?.let { Metadata.rememberPoster(url, it) }
+                ?: detail.poster
+        } else detail.poster
         if(detail.title.isBlank())throw ErrorLoadingException("Video title is missing")
         if(!ContentPolicy.accepts(detail.title,detail.tags))throw ErrorLoadingException("Video hidden by category filter")
         val relatedBlock = page.selectFirst("#list_videos_related_videos_items, #list_videos")
@@ -412,7 +417,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }
         }
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url){
-            posterUrl=detail.poster;posterHeaders=Network.headers(referer(url));plot=Metadata.plot(detail).replaceFirst(descriptionFooter, "").trimEnd();tags=detail.tags;recommendations=related
+            posterUrl=poster;posterHeaders=Network.headers(referer(url));plot=Metadata.plot(detail).replaceFirst(descriptionFooter, "").trimEnd();tags=detail.tags;recommendations=related
             applyVideoDuration(detail.duration)
         }
     }

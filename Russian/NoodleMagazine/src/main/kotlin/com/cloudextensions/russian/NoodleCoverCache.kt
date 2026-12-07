@@ -25,7 +25,7 @@ internal object NoodleCoverCache {
         val cache = ImagePrefetch.cacheDirectory() ?: return null
         val key = MessageDigest.getInstance("SHA-256").digest(NoodleCatalogue.identity(video).toByteArray())
             .joinToString("") { "%02x".format(it) }
-        val folder = if (thumbnail) "cloudextensions-noodle-home-thumbnails" else "cloudextensions-noodle-original-covers"
+        val folder = if (thumbnail) "cloudextensions-noodle-home-posters" else "cloudextensions-noodle-original-covers"
         return File(File(cache, folder), "$key.jpg")
     }
 
