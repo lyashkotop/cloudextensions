@@ -96,13 +96,10 @@ internal class NoodleHomePosters(
         }
 
         val listing = card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }
-        val larger = listing?.toHttpUrlOrNull()?.takeIf {
-            it.host == "cdn2.pvvstream.pro" && it.pathSegments.lastOrNull() == "preview_320.jpg"
-        }?.let { it.newBuilder().setPathSegment(it.pathSegments.lastIndex, "preview_800.jpg").build().toString() }
+        val larger = largerPreview(card)
         return coroutineScope {
             val listingImage = async {
-                if (listing == null) null
-                else image(listing, 650) ?: larger?.let { image(it, 850) }
+                larger?.let { image(it, 850) } ?: listing?.let { image(it, 650) }
             }
             val declared = async {
                 val page = RequestLimits.optional(1000) { detail(card.url) } ?: return@async null
@@ -118,6 +115,18 @@ internal class NoodleHomePosters(
             if (ready == null) other.await()
             else ready.also { other.cancel() }
         }
+    }
+
+    fun displayUrl(card: VideoCard): String? =
+        largerPreview(card) ?: card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }
+
+    private fun largerPreview(card: VideoCard): String? {
+        val url = card.poster?.toHttpUrlOrNull() ?: return null
+        val path = url.pathSegments
+        if (url.host != "cdn2.pvvstream.pro" || path.size != 4 || path[0] != "videos" ||
+            path[3] != "preview_320.jpg" || NoodleCatalogue.identity(card.url) != "watch:${path[1]}_${path[2]}"
+        ) return null
+        return url.newBuilder().setPathSegment(3, "preview_800.jpg").build().toString()
     }
 
     companion object {

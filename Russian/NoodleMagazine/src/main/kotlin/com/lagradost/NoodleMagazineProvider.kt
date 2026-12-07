@@ -213,7 +213,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private fun homeResponse(card: VideoCard): SearchResponse =
         newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
             val local = homePosters.cached(card)
-            val poster = local ?: card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }
+            val poster = local ?: homePosters.displayUrl(card)
             posterUrl = poster
             posterHeaders = if (local != null) emptyMap() else Network.imageHeaders(poster, referer(card.url))
         }
