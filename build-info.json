@@ -1,19 +1,46 @@
 {
-  "version": 426,
-  "sourceCommit": "13583f9cbc9464457d705cef5a5328d416c89825",
+  "version": 427,
+  "sourceCommit": "80fcd21fa7f1cb88742807726a235a2f1e547752",
   "packageLayout": "versioned",
   "plugins": 35,
   "rebuilt": [
-    "NoodleMagazine"
+    "BdsmPorn",
+    "Domashka",
+    "Ebalka",
+    "Huyamba",
+    "NoodleMagazine",
+    "Perdol",
+    "Poebon",
+    "ProstoPorno",
+    "RoughXXXTube",
+    "Semyana",
+    "Strip2",
+    "Vpoisk",
+    "XHamster",
+    "PornoMoloko",
+    "PornoRussia",
+    "SexStudentki",
+    "BDSMStreak",
+    "BDSMX",
+    "Beeg",
+    "BoundHub",
+    "DarknessPorn",
+    "EPorner",
+    "HcBDSMX",
+    "HeavyR",
+    "HurtSex",
+    "Pervertium",
+    "PornVideos",
+    "PunishWorld",
+    "SickR",
+    "SickJunk",
+    "ThisVid",
+    "TubeBDSM",
+    "TubeSafari",
+    "Xnxx",
+    "XRares"
   ],
-  "dexClasses": 15611,
+  "dexClasses": 15682,
   "entryRegistrationsValidated": 35,
-  "kotlinProviders": 35,
-  "repackaged": {
-    "NoodleMagazine": {
-      "originalVersion": 300,
-      "originalBuild": "9ab59b3d923715871cde265eea4a60d53a6c2323",
-      "dexSha256": "6b962620f3b2295f6433c229109e5fc12e6f27bea1108594b50d176498e2b35a"
-    }
-  }
+  "kotlinProviders": 35
 }
