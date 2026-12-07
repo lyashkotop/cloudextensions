@@ -1368,10 +1368,12 @@ open class ReliableProvider(
         }?.also { foreground.cancel() } ?: foreground.await()
     }
 
+    private val recommendationLimit get() = if (providerId == "NoodleMagazine") 9 else RECOMMENDATION_LIMIT
+
     private fun recommendationCards(
         key: CardKey,
         proposed: List<SearchResponse>,
-        limit: Int = RECOMMENDATION_LIMIT,
+        limit: Int = recommendationLimit,
         verifiedOnly: Boolean = key.filtered,
     ): List<SearchResponse> {
         val current = if (source is NoodlePosterSource) NoodleCatalogue.keys(key.url)
@@ -1403,23 +1405,23 @@ open class ReliableProvider(
         val initialRecommendations = result.recommendations.orEmpty()
         val recommendations = async {
             val candidates = recommendationCards(key, cards(initialRecommendations, expandTitles = false, warmPosters = false),
-                limit = RECOMMENDATION_LIMIT * 3, verifiedOnly = false)
+                limit = recommendationLimit * 3, verifiedOnly = false)
             val checked = if (!key.filtered) candidates else {
                 val budget = when (providerId) {
                     "Strip2" -> 6_000L
                     "Ebalka" -> 2_000L
-                    "NoodleMagazine" -> 5_500L
+                    "NoodleMagazine" -> 2_600L
                     else -> RECOMMENDATION_REVIEW_MS
                 }
                 val deadline = System.nanoTime() + budget * 1_000_000L
                 withContext(Network.CacheDetail) {
-                    Network.catalogue { reviewedCards(candidates, deadline, returnAfter = RECOMMENDATION_LIMIT) }
+                    Network.catalogue { reviewedCards(candidates, deadline, returnAfter = recommendationLimit) }
                 }
             }
             val available = recommendationCards(key, checked).map(::cachedSearchPoster)
-            if (source is NoodlePosterSource || providerId == "Strip2") {
+            if (providerId == "Strip2") {
                 SearchPosters.prepare(available, System.nanoTime() + 950_000_000L, ::repairSearchPoster, ::queuePoster,
-                    preserveOrder = providerId == "Strip2")
+                    preserveOrder = true)
             } else {
                 if (source is PosterSource) available.filterIsInstance<MovieSearchResponse>()
                     .filter { it.posterUrl.isNullOrBlank() }.take(3).forEach(::queuePoster)
@@ -1435,8 +1437,9 @@ open class ReliableProvider(
             val local = noodle?.cachedCover(url) ?: if (fromHome) noodle?.cachedHomeThumbnail(url) else null
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
-            val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {
-                val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
+            val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
+            val keepNoodlePoster = providerId == "NoodleMagazine" && !needsReplacement
+            val poster = local ?: if (provider == null || keepNoodlePoster || ready && provider !is NoodlePosterSource) existing else {
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
