@@ -99,20 +99,21 @@ internal class NoodleHomePosters(
         val larger = listing?.toHttpUrlOrNull()?.takeIf {
             it.host == "cdn2.pvvstream.pro" && it.pathSegments.lastOrNull() == "preview_320.jpg"
         }?.let { it.newBuilder().setPathSegment(it.pathSegments.lastIndex, "preview_800.jpg").build().toString() }
-        if (listing != null) image(listing, 650)?.let { return it }
-
         return coroutineScope {
-            val largeImage = async { larger?.let { image(it, 850) } }
+            val listingImage = async {
+                if (listing == null) null
+                else image(listing, 650) ?: larger?.let { image(it, 850) }
+            }
             val declared = async {
-                val page = RequestLimits.optional(950) { detail(card.url) } ?: return@async null
+                val page = RequestLimits.optional(1000) { detail(card.url) } ?: return@async null
                 if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(card.url)) return@async null
                 NoodleSearchPosters.publishedImages(page)
                     .flatMap { listOfNotNull(NoodleSearchPosters.directImage(it), it) }
                     .firstNotNullOfOrNull { image(it, 650) }
             }
             val (ready, other) = select {
-                largeImage.onAwait { it to declared }
-                declared.onAwait { it to largeImage }
+                listingImage.onAwait { it to declared }
+                declared.onAwait { it to listingImage }
             }
             if (ready == null) other.await()
             else ready.also { other.cancel() }

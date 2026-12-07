@@ -35,7 +35,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextHomePermits = Semaphore(4)
     private val homeTailJobs = ConcurrentHashMap<String, Job>()
-    private val currentCoverJobs = ConcurrentHashMap<String, Job>()
+    private val currentCoverJobs = ConcurrentHashMap<String, Deferred<List<VideoCard>?>>()
     private val nextHomePages = ConcurrentHashMap<String, Deferred<Pair<Int, List<VideoCard>>?>>()
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
@@ -88,8 +88,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             if (page != 1) {
                 val sourcePage = homeOrders[section.data]?.getOrNull(page - 1) ?: page
                 val listed = homeCards(section.data, sourcePage)
-                prepareVisiblePosters(section.data, listed)
-                return@page homePosters.readyFirst(listed).map(::homeResponse)
+                return@page prepareVisiblePosters(section.data, listed).map(::homeResponse)
             }
             val cached = homeCache?.read(section.data)
             val previousPage = homeOrders[section.data]?.firstOrNull() ?: cached?.number
@@ -107,11 +106,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             val chosen = prefetched ?: randomFirstPage(section.data, order.filter { it != previousPage }, previousCards)
                 ?.let { (number, listed) ->
                     val ordered = prepareHomeCards(listed, previousCards)
-                    prepareVisiblePosters(section.data, ordered)
-                    number to homePosters.readyFirst(ordered)
+                    number to ordered
                 } ?: return@page emptyList()
 
-            val (shown, cards) = chosen
+            val (shown, ordered) = chosen
+            val cards = prepareVisiblePosters(section.data, ordered)
             visited.add(shown)
             homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
             homeCache?.write(section.data, shown, cards)
@@ -135,11 +134,17 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         }
     }
 
-    private fun prepareVisiblePosters(section: String, cards: List<VideoCard>) {
+    private suspend fun prepareVisiblePosters(section: String, cards: List<VideoCard>): List<VideoCard> {
+        val ordered = homePosters.readyFirst(cards)
+        if (ordered.take(NoodleHomePosters.LEADING_COVERS).all { homePosters.cached(it) != null }) return ordered
         currentCoverJobs.remove(section)?.cancel()
-        currentCoverJobs[section] = nextHomeScope.launch {
-            RequestLimits.optional(5000) { homePosters.prepare(cards) }
+        val pending = nextHomeScope.async {
+            RequestLimits.optional(5000) { homePosters.prepare(ordered) }
         }
+        currentCoverJobs[section] = pending
+        // Keep catalogue rendering independent of a stalled image CDN.
+        val wait = if (section == homemade) 2300L else 1700L
+        return withTimeoutOrNull(wait) { pending.await() } ?: homePosters.readyFirst(ordered)
     }
 
     private suspend fun prepareHomeCards(listed: List<VideoCard>, previous: Set<String>): List<VideoCard> {
