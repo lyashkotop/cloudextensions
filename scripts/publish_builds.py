@@ -61,8 +61,14 @@ def main():
             if not remote:
                 git('switch', '--orphan', 'publish-builds', cwd=worktree)
             old_info = worktree / 'build-info.json'
-            if remote and old_info.is_file() and json.loads(old_info.read_text())['version'] > info['version']:
-                raise ValueError('A newer release is already published')
+            if remote and old_info.is_file():
+                published = json.loads(old_info.read_text())
+                if published['version'] > info['version']:
+                    print(f'Skipping v{info["version"]}: v{published["version"]} is already published')
+                    return
+                if published['version'] == info['version'] and published['sourceCommit'] == info['sourceCommit']:
+                    print(f'Skipping v{info["version"]}: this revision is already published')
+                    return
             retained = previous_versions(worktree, release)
             git('rm', '-r', '-f', '--ignore-unmatch', '.', cwd=worktree)
             for source in release.rglob('*'):

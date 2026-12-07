@@ -44,6 +44,10 @@ jobs:
           reuse=()
           if git fetch --unshallow --no-tags origin main && git fetch --depth=1 --no-tags origin refs/heads/builds; then
             base=$(git rev-parse FETCH_HEAD)
+            if git cat-file -e "$base:build-info.json" 2>/dev/null; then
+              published=$(git show "$base:build-info.json" | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+              if (( published >= version )); then version=$((published + 1)); fi
+            fi
             reuse=(--reuse-from "$base")
           fi
           groups=$(python scripts/build_repository.py --version "$version" --plan-groups "${reuse[@]}")
