@@ -29,7 +29,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     constructor() : this(ImagePrefetch.cacheDirectory())
 
     private val descriptionFooter = Regex("""(?iu)(?:^|\s+)watch\s+sex\s+video\b.*?\bonline[.!…]?\s*$""")
-    private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-listings")) }
+    private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-detail-posters")) }
     private val homeDetailPermits = Semaphore(4)
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
@@ -170,13 +170,13 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     homeDetailPermits.withPermit { document(PageRequest(card.url, allowNotFound = true)) }
                 } ?: return@async card to false
                 if (page.attr("data-response-code") in setOf("404", "410")) return@async null
-                rememberNoodlePosters(card.url, page)
+                val publishedPoster = NoodlePosters.remember(card.url, page).firstOrNull()
                 val detail = Metadata.detail(page, spec)
                 if (detail.title.isBlank()) return@async card to false
                 val tags = (card.tags + detail.tags).distinct()
                 if (!ContentPolicy.accepts(detail.title, tags, detail.description, source = "NoodleMagazine")) {
                     null
-                } else card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
+                } else card.copy(title = detail.title, poster = publishedPoster ?: card.poster ?: detail.poster, tags = tags) to true
             }
         }.awaitAll().filterNotNull()
         // Prioritize reviewed cards while keeping cards whose detail pages timed out.
