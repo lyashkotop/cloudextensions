@@ -1,12 +1,19 @@
 {
-  "version": 425,
+  "version": 426,
   "sourceCommit": "13583f9cbc9464457d705cef5a5328d416c89825",
   "packageLayout": "versioned",
   "plugins": 35,
   "rebuilt": [
     "NoodleMagazine"
   ],
-  "dexClasses": 15675,
+  "dexClasses": 15611,
   "entryRegistrationsValidated": 35,
-  "kotlinProviders": 35
+  "kotlinProviders": 35,
+  "repackaged": {
+    "NoodleMagazine": {
+      "originalVersion": 300,
+      "originalBuild": "9ab59b3d923715871cde265eea4a60d53a6c2323",
+      "dexSha256": "6b962620f3b2295f6433c229109e5fc12e6f27bea1108594b50d176498e2b35a"
+    }
+  }
 }
