@@ -57,6 +57,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val catalogueHosts = setOf("noodlemagazine.com", "tyler-brown.com", "hot.tyler-brown.com")
     private val homePages = NoodleCatalogue()
     private val homeOrders = ConcurrentHashMap<String, List<Int>>()
+    private val visitedHomePages = ConcurrentHashMap<String, MutableSet<Int>>()
     private val searchPages = NoodleCatalogue()
     private fun route(query:String,page:Int,origin:String=mainUrl)=PageRequest("$origin/video/"+URLEncoder.encode(query,"UTF-8").replace("+","%20")+"?p="+(page-1),allowNotFound=true)
     private fun referer(url: String): String {
@@ -82,9 +83,13 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }
             val cached = homeCache?.read(section.data)
             val previousPage = homeOrders[section.data]?.firstOrNull() ?: cached?.number
-            val order = (1..9).filter { it != previousPage }.shuffled() + listOfNotNull(previousPage)
+            val visited = visitedHomePages.computeIfAbsent(section.data) { mutableSetOf() }
+            if (visited.size == 9) visited.clear()
+            if (previousPage != null) visited.add(previousPage)
+            val unseen = (1..9).filterNot(visited::contains).shuffled()
+            val order = unseen + visited.shuffled()
             val previousCards = cached?.cards.orEmpty().mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
-            val chosen = randomFirstPage(section.data, order, previousCards)
+            val chosen = randomFirstPage(section.data, unseen, previousCards)
             if (chosen == null) {
                 if (cached == null) throw ErrorLoadingException("Noodle Magazine: каталог не ответил")
                 homeOrders[section.data] = listOf(cached.number) + order.filter { it != cached.number }
@@ -92,6 +97,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }
 
             val (shown, listed) = chosen
+            visited.add(shown)
             homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
             val reviewed = reviewHomeCards(listed, 1000)
             homeCache?.write(section.data, shown, reviewed)
@@ -108,6 +114,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             ?.takeIf { cards -> cards.any { NoodleCatalogue.identity(it.url) !in previous } }
             ?.let { number to it }
 
+        if (order.size == 1) return@coroutineScope fetch(order.single())
         val first = async { fetch(order[0]) }
         val second = async {
             delay(850)
