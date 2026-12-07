@@ -7,6 +7,10 @@ import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -25,6 +29,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
+    private val homePosters = NoodleHomePosters(cacheDirectory) { url -> document(PageRequest(url), home = true) }
+    private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val nextHomePermits = Semaphore(2)
+    private val nextHomePages = ConcurrentHashMap<String, Deferred<Pair<Int, List<VideoCard>>?>>()
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
@@ -75,7 +83,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val cards = homePages.page(section.data, page) {
             if (page != 1) {
                 val sourcePage = homeOrders[section.data]?.getOrNull(page - 1) ?: page
-                return@page homeCards(section.data, sourcePage).map(::homeResponse)
+                return@page homePosters.prepare(homeCards(section.data, sourcePage)).map(::homeResponse)
             }
             val cached = homeCache?.read(section.data)
             val previousPage = homeOrders[section.data]?.firstOrNull() ?: cached?.number
@@ -85,17 +93,47 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             val unseen = (1..9).filterNot(visited::contains).shuffled()
             val order = unseen + visited.shuffled()
             val previousCards = cached?.cards.orEmpty().mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
-            val chosen = randomFirstPage(section.data, unseen, previousCards)
-            if (chosen == null) throw ErrorLoadingException("Noodle Magazine: каталог не вернул новую страницу")
-            val (shown, listed) = chosen
+            val prepared = nextHomePages.remove(section.data)
+            val prefetched = prepared?.let { task ->
+                withTimeoutOrNull(300) { task.await() }?.takeIf { it.first in unseen }
+                    .also { if (it == null) task.cancel() }
+            }
+            val chosen = prefetched ?: randomFirstPage(section.data, unseen, previousCards)?.let { (number, listed) ->
+                number to prepareHomeCards(listed, previousCards)
+            } ?: throw ErrorLoadingException("Noodle Magazine: каталог не вернул новую страницу")
+
+            val (shown, cards) = chosen
             visited.add(shown)
             homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
-            val reviewed = reviewHomeCards(listed, 1000)
-            homeCache?.write(section.data, shown, reviewed)
-            val (fresh, repeated) = reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previousCards }
-            (fresh + repeated).map(::homeResponse)
+            homeCache?.write(section.data, shown, cards)
+            val next = (1..9).filterNot(visited::contains).shuffled()
+            prefetchNextHome(section.data, next.ifEmpty { (1..9).filter { it != shown }.shuffled() }, cards)
+            cards.map(::homeResponse)
         }
         return newHomePageResponse(section.name,cards,cards.isNotEmpty())
+    }
+
+    private suspend fun prepareHomeCards(
+        listed: List<VideoCard>, previous: Set<String>, background: Boolean = false,
+    ): List<VideoCard> {
+        val reviewed = reviewHomeCards(listed, 750)
+        val (fresh, repeated) = reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
+        return homePosters.prepare(fresh + repeated, background)
+    }
+
+    private fun prefetchNextHome(section: String, unseen: List<Int>, current: List<VideoCard>) {
+        if (current.isEmpty()) return
+        val previous = current.mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
+        nextHomePages[section] = nextHomeScope.async {
+            delay(900)
+            nextHomePermits.withPermit {
+                RequestLimits.optional(7500) {
+                    randomFirstPage(section, unseen, previous)?.let { (number, listed) ->
+                        number to prepareHomeCards(listed, previous, background = true)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun randomFirstPage(
@@ -119,13 +157,12 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         else ready.also { other.cancel() }
     }
 
-    private fun homeResponse(card: VideoCard): SearchResponse {
-        val original = card.poster?.let { NoodleSearchPosters.directImage(it) }
-        return if (original == null) response(card) else newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
-            posterUrl = original
-            posterHeaders = Network.imageHeaders(original, referer(card.url))
+    private fun homeResponse(card: VideoCard): SearchResponse =
+        newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
+            val local = homePosters.cached(card)
+            posterUrl = local ?: card.poster
+            posterHeaders = if (local != null) emptyMap() else Network.imageHeaders(card.poster, referer(card.url))
         }
-    }
 
     private suspend fun reviewHomeCards(cards: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
         if (cards.isEmpty()) return@coroutineScope cards

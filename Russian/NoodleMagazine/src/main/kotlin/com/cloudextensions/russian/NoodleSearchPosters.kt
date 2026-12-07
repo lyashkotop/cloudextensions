@@ -1,10 +1,7 @@
 package com.cloudextensions.russian
 
 import com.lagradost.NoodleMagazineProvider
-import com.lagradost.cloudstream3.HomePageResponse
-import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.MovieSearchResponse
-import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.newSearchResponseList
 import kotlinx.coroutines.async
@@ -15,25 +12,11 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.nodes.Document
 
 internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider) :
     ReliableProvider(provider, "NoodleMagazine") {
     private val requests = Semaphore(8)
-    private val homeRequests = Semaphore(12)
-
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = coroutineScope {
-        val result = super.getMainPage(page, request)
-        val rows = result.items.map { row ->
-            val cards = row.list.map { card ->
-                async {
-                    if (card !is MovieSearchResponse) card
-                    else RequestLimits.optional(2000) { homeRequests.withPermit { repair(card) } } ?: card
-                }
-            }.awaitAll()
-            row.copy(list = cards)
-        }
-        newHomePageResponse(rows, result.hasNext)
-    }
 
     override suspend fun search(query: String, page: Int): SearchResponseList = coroutineScope {
         val result = super.search(query, page)
@@ -70,27 +53,30 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
 
         val page = RequestLimits.optional(1350) { provider.posterPage(card.url) } ?: return card
         if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(card.url)) return card
-        val structured = Metadata.ownVideo(page)?.opt("thumbnailUrl")
-        val thumbnails = if (structured is JSONArray) {
-            (0 until structured.length()).map { structured.opt(it) }
-        } else listOf(structured)
-        val published = page.select("meta[property=og:image], video[poster]").map {
-            it.attr("content").ifBlank { it.attr("poster") }
-        } + NoodlePlayback.playlists(page).map { it.optString("image") } + thumbnails.mapNotNull {
-            when (it) {
-                is String -> it
-                is JSONObject -> it.optString("url").ifBlank { it.optString("contentUrl") }
-                else -> null
-            }
-        }
-        val sources = published.mapNotNull { Metadata.imageUrl(page.baseUri(), it) }
-            .flatMap { listOfNotNull(directImage(it), it) }.distinct().take(5)
+        val sources = publishedImages(page).flatMap { listOfNotNull(directImage(it), it) }.distinct().take(5)
         return sources.firstNotNullOfOrNull { confirmed(it) } ?: card
     }
     companion object {
         private val wrappedPreview = Regex(
             """^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.vkuserphoto\.ru|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""",
         )
+
+        fun publishedImages(page: Document): List<String> {
+            val structured = Metadata.ownVideo(page)?.opt("thumbnailUrl")
+            val thumbnails = if (structured is JSONArray) {
+                (0 until structured.length()).map { structured.opt(it) }
+            } else listOf(structured)
+            val published = page.select("meta[property=og:image], video[poster]").map {
+                it.attr("content").ifBlank { it.attr("poster") }
+            } + NoodlePlayback.playlists(page).map { it.optString("image") } + thumbnails.mapNotNull {
+                when (it) {
+                    is String -> it
+                    is JSONObject -> it.optString("url").ifBlank { it.optString("contentUrl") }
+                    else -> null
+                }
+            }
+            return published.mapNotNull { Metadata.imageUrl(page.baseUri(), it) }.distinct()
+        }
 
         fun directImage(url: String): String? {
             val address = url.toHttpUrlOrNull() ?: return null
