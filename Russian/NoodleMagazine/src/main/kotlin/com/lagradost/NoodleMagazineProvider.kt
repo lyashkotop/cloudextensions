@@ -31,8 +31,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
     private val homemade = "домашнее/сливы/настоящее"
-    private val punished = "наказал/жестко/шантаж"
-    private val groupedCategories = setOf(homemade, punished)
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
     override val fastHomeCovers = true
@@ -47,7 +45,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         "разделась" to "Разделась",
         "bdsm" to "БДСМ",
         homemade to "Домашнее",
-        punished to "Наказал",
         "рабыня" to "Рабыня",
         "spanking" to "Порка",
         "унижение" to "Унижение",
@@ -158,10 +155,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
 
     private suspend fun homeCards(category: String, page: Int): List<VideoCard> =
-        if (category in groupedCategories) groupedHomeCards(category, page) else homeCategoryCards(category, page).shuffled()
+        if (category == homemade) groupedHomeCards(page) else homeCategoryCards(category, page).shuffled()
 
-    private suspend fun groupedHomeCards(category: String, page: Int, home: Boolean = true): List<VideoCard> = coroutineScope {
-        val sections = category.split('/')
+    private suspend fun groupedHomeCards(page: Int, home: Boolean = true): List<VideoCard> = coroutineScope {
+        val sections = homemade.split('/')
         val feeds = sections.map { term ->
             async {
                 RequestLimits.optional(if (home) 3500 else 6500) {
@@ -169,7 +166,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 }
             }
         }.awaitAll()
-        if (feeds.all { it == null }) throw ErrorLoadingException("Noodle Magazine: каталог не ответил для раздела «$category»")
+        if (feeds.all { it == null }) throw ErrorLoadingException("Noodle Magazine: каталог не ответил для раздела «Домашнее»")
         // Round robin gives each of the three catalogues space at the start of the row.
         val shuffled = feeds.map { it.orEmpty().shuffled() }
         (0 until shuffled.maxOf { it.size }).flatMap { index -> shuffled.mapNotNull { it.getOrNull(index) } }
@@ -222,7 +219,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
 
     override suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList {
-        val cards = if (category in groupedCategories) groupedHomeCards(category, page, home = false) else categoryCards(category, page)
+        val cards = if (category == homemade) groupedHomeCards(page, home = false) else categoryCards(category, page)
         return newSearchResponseList(cards.map(::response), cards.isNotEmpty())
     }
     override suspend fun search(query:String):List<SearchResponse> = search(query,1).items
@@ -246,11 +243,11 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         var related = NoodleCatalogue.distinct(
             relatedBlock?.let { Metadata.cards(it, spec.copy(cards = "div.item")).map(::response) }.orEmpty(), url,
         )
-        if (related.size < 18) {
+        if (related.size < RECOMMENDATION_LIMIT * 3) {
             val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(2)
                 .ifEmpty { listOf(detail.title).filter { it.count(Char::isLetter) >= 8 } }
             related = coroutineScope {
-                val matches = terms.map { term -> async { RequestLimits.optional(700) { results(term, 1) }.orEmpty() } }
+                val matches = terms.map { term -> async { RequestLimits.optional(1300) { results(term, 1) }.orEmpty() } }
                     .awaitAll().flatten()
                 NoodleCatalogue.distinct(related + matches, url).take(RECOMMENDATION_LIMIT * 3)
             }
