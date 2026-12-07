@@ -80,9 +80,9 @@
     "fileHash": "sha256-913e12710f79fed60efe77d0a81d3902ed293315b2f934b3e4576cf58f41a416"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/415/NoodleMagazine.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/416/NoodleMagazine.cs3",
     "status": 1,
-    "version": 415,
+    "version": 416,
     "apiVersion": 1,
     "name": "1 · RU · 🇷🇺 Noodle Magazine",
     "internalName": "NoodleMagazine",
@@ -96,8 +96,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/NoodleMagazine.png",
-    "fileSize": 348574,
-    "fileHash": "sha256-de55ee4d79aaa03bf476be55f036d549873d0acb12cbcf8d6c1bcd294b63c7a1"
+    "fileSize": 344591,
+    "fileHash": "sha256-b407080550f8a0c9be298a9f33c0d314065acaaf86e972cdfefcc7eec21e14e4"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/409/Perdol.cs3",
