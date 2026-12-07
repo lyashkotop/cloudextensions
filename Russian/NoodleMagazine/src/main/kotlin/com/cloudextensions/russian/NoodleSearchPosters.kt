@@ -1,7 +1,10 @@
 package com.cloudextensions.russian
 
 import com.lagradost.NoodleMagazineProvider
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.MovieSearchResponse
+import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.newSearchResponseList
 import kotlinx.coroutines.async
@@ -16,6 +19,22 @@ import org.json.JSONObject
 internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider) :
     ReliableProvider(provider, "NoodleMagazine") {
     private val requests = Semaphore(8)
+    private val homeRequests = Semaphore(12)
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = coroutineScope {
+        val result = super.getMainPage(page, request)
+        val rows = result.items.map { row ->
+            val cards = row.list.map { card ->
+                async {
+                    if (card !is MovieSearchResponse) card
+                    else RequestLimits.optional(2000) { homeRequests.withPermit { repair(card) } } ?: card
+                }
+            }.awaitAll()
+            row.copy(list = cards)
+        }
+        newHomePageResponse(rows, result.hasNext)
+    }
+
     override suspend fun search(query: String, page: Int): SearchResponseList = coroutineScope {
         val result = super.search(query, page)
         val cards = result.items.mapIndexed { index, item ->
