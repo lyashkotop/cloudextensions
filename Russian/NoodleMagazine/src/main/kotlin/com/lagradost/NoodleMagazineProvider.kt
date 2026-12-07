@@ -31,6 +31,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val descriptionFooter = Regex("""(?iu)(?:^|\s+)watch\s+sex\s+video\b.*?\bonline[.!…]?\s*$""")
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
+    private val homePosterPermits = Semaphore(12)
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
@@ -113,7 +114,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             if (cached != null) {
                 homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
                 prepareNextVisit(section.data, cached.number)
-                return@page cached.cards.filter(::allowsHomeCard).map(::response)
+                return@page prepareHomePosters(cached.cards.filter(::allowsHomeCard)).map(::response)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
                 if (page != 1 && previous != null) previous
@@ -122,7 +123,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 }
             }!!
             val sourcePage = order.getOrNull(page - 1) ?: page
-            if (page != 1) return@page homeCards(section.data, sourcePage).map(::response)
+            if (page != 1) return@page prepareHomePosters(homeCards(section.data, sourcePage)).map(::response)
             val videos = if (sourcePage == 1) {
                 homeCards(section.data, sourcePage)
             } else {
@@ -132,7 +133,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             val shownPage = if (videos.isEmpty() && sourcePage != 1) 1 else sourcePage
             if (shownPage != sourcePage) homeOrders[section.data] = listOf(1) + (2..9).shuffled()
             val listed = if (shownPage == sourcePage) videos else homeCards(section.data, shownPage)
-            val reviewed = reviewHomeCards(listed, 1000)
+            val reviewed = prepareHomePosters(reviewHomeCards(listed, 1000))
             homeCache?.write(section.data, shownPage, reviewed)
             if (reviewed.isNotEmpty()) prepareNextVisit(section.data, shownPage)
             reviewed.map(::response)
@@ -142,6 +143,15 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private fun allowsHomeCard(card: VideoCard): Boolean =
         ContentPolicy.accepts(card.title, card.tags, source = "NoodleMagazine")
+
+    private suspend fun prepareHomePosters(cards: List<VideoCard>): List<VideoCard> = coroutineScope {
+        cards.map { card -> async {
+            val poster = RequestLimits.optional(posterTimeoutMs) {
+                homePosterPermits.withPermit { resolveHomePoster(card.url, card.poster) }
+            }
+            card.copy(poster = poster ?: card.poster)
+        } }.awaitAll()
+    }
 
     private suspend fun reviewHomeCards(cards: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
         if (cards.isEmpty()) return@coroutineScope cards
@@ -241,6 +251,28 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         return newSearchResponseList(fresh, fresh.isNotEmpty())
     }
     override suspend fun posterPage(url: String): Document = document(PageRequest(url))
+
+    private suspend fun resolveHomePoster(url: String, poster: String?): String? {
+        val listing = Metadata.imageUrl(url, poster)
+        val referer = referer(url)
+        if (listing != null && PosterRequests.available(listing, Network.imageHeaders(listing, referer), 900L)) {
+            return listing
+        }
+
+        val page = RequestLimits.optional(2_800L) { posterPage(url) } ?: return listing
+        // A detail URL may redirect between mirrors. Reject redirects to a different video.
+        if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(url)) return listing
+        val declared = page.select("meta[property=og:image], meta[name=og:image], video[poster], link[rel=image_src]")
+            .map { it.attr("content").ifBlank { it.attr("poster").ifBlank { it.attr("href") } } }
+        val candidates = (declared + Metadata.detail(page, spec).poster)
+            .mapNotNull { Metadata.imageUrl(page.baseUri(), it) }.distinct()
+        for (candidate in candidates) {
+            if (candidate != listing && PosterRequests.available(candidate, Network.imageHeaders(candidate, referer), 900L)) {
+                return candidate
+            }
+        }
+        return listing
+    }
 
     override suspend fun searchMetadata(url: String): VideoDetail {
         val page = document(PageRequest(url))
