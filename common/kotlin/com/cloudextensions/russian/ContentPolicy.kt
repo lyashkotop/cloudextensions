@@ -112,8 +112,10 @@ object ContentPolicy {
         "Strip2" to setOf("дрока члена", "дрочка члена"),
     )
     private val blockedDescription = Regex("""(?iu)(?<![\p{L}\p{N}])hentai(?![\p{L}\p{N}])""")
+    fun enabledFor(source: String?): Boolean = enabled && source != "NoodleMagazine"
+
     fun accepts(title: String, tags: List<String> = emptyList(), description: String? = null, source: String? = null): Boolean {
-        if (!enabled) return true
+        if (!enabledFor(source)) return true
         if (source == "BDSMStreak" &&
             (wanking.containsMatchIn(title) || tags.any(wanking::containsMatchIn) || wanking.containsMatchIn(description.orEmpty()))
         ) return false

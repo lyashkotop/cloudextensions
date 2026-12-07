@@ -106,7 +106,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             if (cached != null) {
                 homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
                 prepareNextVisit(section.data, cached.number)
-                return@page cached.cards.filter(::allowsHomeCard).map(::homeResponse)
+                return@page cached.cards.map(::homeResponse)
             }
             val order = homeOrders.compute(section.data) { _, previous ->
                 if (page != 1 && previous != null) previous
@@ -141,9 +141,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         }
     }
 
-    private fun allowsHomeCard(card: VideoCard): Boolean =
-        ContentPolicy.accepts(card.title, card.tags, source = "NoodleMagazine")
-
     private suspend fun reviewHomeCards(cards: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
         if (cards.isEmpty()) return@coroutineScope cards
         val batch = cards.take(10).map { card ->
@@ -155,9 +152,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 val detail = Metadata.detail(page, spec)
                 if (detail.title.isBlank()) return@async card to false
                 val tags = (card.tags + detail.tags).distinct()
-                if (!ContentPolicy.accepts(detail.title, tags, detail.description, source = "NoodleMagazine")) {
-                    null
-                } else card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
+                card.copy(title = detail.title, poster = card.poster ?: detail.poster, tags = tags) to true
             }
         }.awaitAll().filterNotNull()
         // Prioritize reviewed cards while keeping cards whose detail pages timed out.
@@ -249,13 +244,12 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val page=document(PageRequest(url));val detail=Metadata.detail(page,spec)
         rememberNoodlePosters(url, page)
         if(detail.title.isBlank())throw ErrorLoadingException("Video title is missing")
-        if(!ContentPolicy.accepts(detail.title,detail.tags))throw ErrorLoadingException("Video hidden by category filter")
         val relatedBlock = page.selectFirst("#list_videos_related_videos_items") ?: page.selectFirst("#list_videos")
         var related = NoodleCatalogue.distinct(
             relatedBlock?.let { Metadata.cards(it, spec.copy(cards = "div.item")).map(::response) }.orEmpty(), url,
         )
         if (related.size < RECOMMENDATION_LIMIT * 3) {
-            val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(3)
+            val terms = detail.tags.distinctBy(String::lowercase).take(3)
                 .ifEmpty { listOf(detail.title).filter { it.count(Char::isLetter) >= 8 } }
             related = coroutineScope {
                 val matches = terms.map { term -> async { RequestLimits.optional(1300) { results(term, 1) }.orEmpty() } }

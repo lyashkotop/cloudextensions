@@ -115,6 +115,8 @@ open class ReliableProvider(
 
     private val searchMetadataSource get() = source as? SearchMetadataSource ?: (source as? AdaptedProvider)?.searchMetadataSource
 
+    private val contentFilterEnabled get() = ContentPolicy.enabledFor(providerId)
+
     private fun accepts(title: String, tags: List<String>, description: String? = null) =
         ContentPolicy.accepts(title, tags, description, providerId)
     private val removedVideos = java.util.Collections.synchronizedMap(BoundedMap<String, Long>(128))
@@ -311,14 +313,14 @@ open class ReliableProvider(
         else -> 4
     })
     private fun savedReview(url: String, maxAgeNanos: Long = 300_000_000_000L): Review? =
-        reviews[CardKey(videoKey(url), ContentPolicy.enabled)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
+        reviews[CardKey(videoKey(url), contentFilterEnabled)]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
     private val homeReviewPermits = Semaphore(12)
     private fun remainingMillis(deadline: Long) = (deadline - System.nanoTime()) / 1_000_000
 
     private suspend fun review(
         card: SearchResponse, deadline: Long, maxAgeNanos: Long = 300_000_000_000L, home: Boolean = false,
     ): Review? {
-        val key = CardKey(videoKey(card.url), ContentPolicy.enabled)
+        val key = CardKey(videoKey(card.url), contentFilterEnabled)
         fun cached() = savedReview(card.url, maxAgeNanos) ?: if (home) {
             homeReviews[key]?.takeIf { System.nanoTime() - it.first < maxAgeNanos }?.second
         } else null
@@ -357,7 +359,7 @@ open class ReliableProvider(
         } ?: return null
         // A homepage check can approve local metadata when its partner does not answer.
         val cache = if (home && result.allowed) homeReviews else reviews
-        if (key.filtered == ContentPolicy.enabled) cache[key] = System.nanoTime() to result
+        if (key.filtered == contentFilterEnabled) cache[key] = System.nanoTime() to result
         return result
     }
 
@@ -487,7 +489,7 @@ open class ReliableProvider(
     }
 
     private suspend fun browseHome(page: Int, request: MainPageRequest): HomePageResponse {
-        val key = HomeKey(mainUrl, request, ContentPolicy.enabled)
+        val key = HomeKey(mainUrl, request, contentFilterEnabled)
         val cached = if (page == 1) recentHome[key] else null
         fun cachedRows(maxAge: Long): HomePageResponse? = cached?.takeIf {
             System.nanoTime() - it.storedAt < maxAge && it.response.items.all { row ->
@@ -540,7 +542,7 @@ open class ReliableProvider(
         }
         if (rows.isEmpty()) return recoverRow()
         val response = newHomePageResponse(rows, result.hasNext)
-        if (page == 1 && rows.isNotEmpty() && key.filtered == ContentPolicy.enabled) {
+        if (page == 1 && rows.isNotEmpty() && key.filtered == contentFilterEnabled) {
             recentHome[key] = CachedHome(System.nanoTime(), response)
         }
         return response
@@ -930,7 +932,7 @@ open class ReliableProvider(
             }.orEmpty()
             if (related.isNotEmpty()) return related
         }
-        cachedCard(CardKey(card.url, ContentPolicy.enabled))?.recommendations
+        cachedCard(CardKey(card.url, contentFilterEnabled))?.recommendations
             ?.takeIf { it.isNotEmpty() }?.let { return it }
         return RequestLimits.optional(2_000L) { load(card.url).recommendations.orEmpty() }.orEmpty()
     }
@@ -943,8 +945,8 @@ open class ReliableProvider(
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
-        if (page < 1 || !ContentPolicy.accepts(query)) return newSearchResponseList(emptyList(), false)
-        val cacheKey = SearchCacheKey(Metadata.clean(query), ContentPolicy.enabled)
+        if (page < 1 || !accepts(query, emptyList())) return newSearchResponseList(emptyList(), false)
+        val cacheKey = SearchCacheKey(Metadata.clean(query), contentFilterEnabled)
         val history = synchronized(searchHistory) {
             val previous = searchHistory[cacheKey]
             if (previous != null && (page != 1 || previous.pendingFirst != null || System.nanoTime() < previous.reuseFirstUntil)) previous
@@ -1249,7 +1251,7 @@ open class ReliableProvider(
             if (page == 1) {
                 val first = response.items.take(SEARCH_POSTER_COUNT)
                 history.reuseFirstUntil = when {
-                    first.isEmpty() || cacheKey.filtered != ContentPolicy.enabled -> 0L
+                    first.isEmpty() || cacheKey.filtered != contentFilterEnabled -> 0L
                     history.pendingFirst != null -> System.nanoTime() + SEARCH_CACHE_NANOS
                     response.hasNext && response.items.size < SEARCH_PAGE_MINIMUM -> 0L
                     first.all(SearchPosters::confirmed) -> System.nanoTime() + VERIFIED_SEARCH_CACHE_NANOS
@@ -1315,7 +1317,7 @@ open class ReliableProvider(
                     cards.take(3).map { card ->
                         async(start = CoroutineStart.UNDISPATCHED) {
                             workers.withPermit {
-                                val key = CardKey(card.url, ContentPolicy.enabled)
+                                val key = CardKey(card.url, contentFilterEnabled)
                                 if (cachedCard(key) != null || !isListable(card.url)) return@withPermit
                                 val ready = CompletableDeferred<Unit>()
                                 preparing[key] = ready
@@ -1341,14 +1343,14 @@ open class ReliableProvider(
             return@required source.load(url) ?: throw ErrorLoadingException("Категория отсутствует в каталоге")
         }
         try {
-            val key = CardKey(url, ContentPolicy.enabled)
+            val key = CardKey(url, contentFilterEnabled)
             cachedCard(key)?.let { return@required it }
             val prefetch = preparing[key]
             if (prefetch == null) cachedCard(key) ?: loadCard(key, background = false)
             else openWhilePreparing(key, prefetch)
         } catch (e: ErrorLoadingException) {
             if (excludedDetails.containsMatchIn(e.message.orEmpty())) {
-                reviews[CardKey(videoKey(url), ContentPolicy.enabled)] = System.nanoTime() to Review(false, null)
+                reviews[CardKey(videoKey(url), contentFilterEnabled)] = System.nanoTime() to Review(false, null)
             }
             if (providerId == "TubeSafari" && e.message == "Видео удалено или недоступно") {
                 removedVideos[videoKey(url)] = System.nanoTime()
@@ -1469,7 +1471,7 @@ open class ReliableProvider(
         }
         result.tags = tags.mapNotNull(Metadata::tag).distinctBy { it.lowercase() }
         result.recommendations = recommendations.await()
-        if (result is MovieLoadResponse && key.filtered == ContentPolicy.enabled) {
+        if (result is MovieLoadResponse && key.filtered == contentFilterEnabled) {
             opened[key] = OpenedCard(System.nanoTime(), snapshot(result))
         }
         ImagePrefetch.warm(result.recommendations.orEmpty())
