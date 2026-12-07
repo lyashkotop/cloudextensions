@@ -243,13 +243,13 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         var related = NoodleCatalogue.distinct(
             relatedBlock?.let { Metadata.cards(it, spec.copy(cards = "div.item")).map(::response) }.orEmpty(), url,
         )
-        if (related.isEmpty()) {
+        if (related.size < RECOMMENDATION_LIMIT * 3) {
             val terms = detail.tags.filter { ContentPolicy.accepts(it) }.distinctBy(String::lowercase).take(2)
                 .ifEmpty { listOf(detail.title).filter { it.count(Char::isLetter) >= 8 } }
             related = coroutineScope {
                 val matches = terms.map { term -> async { RequestLimits.optional(1300) { results(term, 1) }.orEmpty() } }
                     .awaitAll().flatten()
-                NoodleCatalogue.distinct(matches, url)
+                NoodleCatalogue.distinct(related + matches, url).take(RECOMMENDATION_LIMIT * 3)
             }
         }
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url){

@@ -1408,6 +1408,7 @@ open class ReliableProvider(
                 val budget = when (providerId) {
                     "Strip2" -> 6_000L
                     "Ebalka" -> 2_000L
+                    "NoodleMagazine" -> 5_500L
                     else -> RECOMMENDATION_REVIEW_MS
                 }
                 val deadline = System.nanoTime() + budget * 1_000_000L
