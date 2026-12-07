@@ -55,6 +55,12 @@ internal class NoodleHomePosters(
         return ready + remaining + cards.drop(preferred.size + alternates.size)
     }
 
+    fun readyFirst(cards: List<VideoCard>): List<VideoCard> {
+        val candidates = cards.take(LEADING_COVERS + 4)
+        val (ready, remaining) = candidates.partition { cached(it) != null }
+        return ready + remaining + cards.drop(candidates.size)
+    }
+
     private fun file(card: VideoCard): File? {
         val cache = directory ?: return null
         val key = MessageDigest.getInstance("SHA-256").digest(NoodleCatalogue.identity(card.url).toByteArray())

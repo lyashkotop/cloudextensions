@@ -35,6 +35,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextHomePermits = Semaphore(4)
     private val homeTailJobs = ConcurrentHashMap<String, Job>()
+    private val currentCoverJobs = ConcurrentHashMap<String, Job>()
     private val nextHomePages = ConcurrentHashMap<String, Deferred<Pair<Int, List<VideoCard>>?>>()
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
@@ -86,7 +87,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val cards = homePages.page(section.data, page) {
             if (page != 1) {
                 val sourcePage = homeOrders[section.data]?.getOrNull(page - 1) ?: page
-                return@page homePosters.prepare(homeCards(section.data, sourcePage)).map(::homeResponse)
+                val listed = homeCards(section.data, sourcePage)
+                prepareVisiblePosters(section.data, listed)
+                return@page homePosters.readyFirst(listed).map(::homeResponse)
             }
             val cached = homeCache?.read(section.data)
             val previousPage = homeOrders[section.data]?.firstOrNull() ?: cached?.number
@@ -102,7 +105,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     .also { if (it == null) task.cancel() }
             }
             val chosen = prefetched ?: randomFirstPage(section.data, unseen, previousCards)?.let { (number, listed) ->
-                number to prepareHomeCards(listed, previousCards)
+                val ordered = prepareHomeCards(listed, previousCards)
+                prepareVisiblePosters(section.data, ordered)
+                number to homePosters.readyFirst(ordered)
             } ?: throw ErrorLoadingException("Noodle Magazine: каталог не вернул новую страницу")
 
             val (shown, cards) = chosen
@@ -129,12 +134,17 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         }
     }
 
-    private suspend fun prepareHomeCards(
-        listed: List<VideoCard>, previous: Set<String>, background: Boolean = false,
-    ): List<VideoCard> {
+    private fun prepareVisiblePosters(section: String, cards: List<VideoCard>) {
+        currentCoverJobs.remove(section)?.cancel()
+        currentCoverJobs[section] = nextHomeScope.launch {
+            RequestLimits.optional(5000) { homePosters.prepare(cards) }
+        }
+    }
+
+    private suspend fun prepareHomeCards(listed: List<VideoCard>, previous: Set<String>): List<VideoCard> {
         val reviewed = reviewHomeCards(listed, 750)
         val (fresh, repeated) = reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
-        return homePosters.prepare(fresh + repeated, background)
+        return fresh + repeated
     }
 
     private fun prefetchNextHome(section: String, unseen: List<Int>, current: List<VideoCard>) {
@@ -145,7 +155,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             RequestLimits.optional(7500) {
                 val page = nextHomePermits.withPermit { randomFirstPage(section, unseen, previous) }
                 page?.let { (number, listed) ->
-                    number to prepareHomeCards(listed, previous, background = true)
+                    val ordered = prepareHomeCards(listed, previous)
+                    val withPosters = RequestLimits.optional(3800) { homePosters.prepare(ordered, prefetch = true) }
+                    number to (withPosters ?: homePosters.readyFirst(ordered))
                 }
             }
         }
@@ -168,8 +180,13 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             first.onAwait { it to second }
             second.onAwait { it to first }
         }
-        if (ready == null) other.await()
-        else ready.also { other.cancel() }
+        if (ready != null) {
+            other.cancel()
+            return@coroutineScope ready
+        }
+        other.await() ?: order.getOrNull(2)?.let { extra ->
+            RequestLimits.optional(1800) { fetch(extra) }
+        }
     }
 
     private fun homeResponse(card: VideoCard): SearchResponse =
