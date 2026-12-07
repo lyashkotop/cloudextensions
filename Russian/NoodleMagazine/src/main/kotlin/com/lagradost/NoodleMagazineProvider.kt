@@ -104,11 +104,12 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                 withTimeoutOrNull(300) { task.await() }?.takeIf { it.first in unseen }
                     .also { if (it == null) task.cancel() }
             }
-            val chosen = prefetched ?: randomFirstPage(section.data, unseen, previousCards)?.let { (number, listed) ->
-                val ordered = prepareHomeCards(listed, previousCards)
-                prepareVisiblePosters(section.data, ordered)
-                number to homePosters.readyFirst(ordered)
-            } ?: throw ErrorLoadingException("Noodle Magazine: каталог не вернул новую страницу")
+            val chosen = prefetched ?: randomFirstPage(section.data, order.filter { it != previousPage }, previousCards)
+                ?.let { (number, listed) ->
+                    val ordered = prepareHomeCards(listed, previousCards)
+                    prepareVisiblePosters(section.data, ordered)
+                    number to homePosters.readyFirst(ordered)
+                } ?: return@page emptyList()
 
             val (shown, cards) = chosen
             visited.add(shown)
@@ -184,8 +185,23 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             other.cancel()
             return@coroutineScope ready
         }
-        other.await() ?: order.getOrNull(2)?.let { extra ->
-            RequestLimits.optional(1800) { fetch(extra) }
+        other.await() ?: coroutineScope {
+            val fallback = order.drop(2).map { number ->
+                async { RequestLimits.optional(2600) { fetch(number) } }
+            }
+            try {
+                val pending = fallback.toMutableList()
+                while (pending.isNotEmpty()) {
+                    val (task, result) = select {
+                        pending.forEach { task -> task.onAwait { task to it } }
+                    }
+                    if (result != null) return@coroutineScope result
+                    pending.remove(task)
+                }
+                null
+            } finally {
+                fallback.forEach { it.cancel() }
+            }
         }
     }
 
