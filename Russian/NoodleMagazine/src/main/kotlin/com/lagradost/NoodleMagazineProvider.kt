@@ -91,7 +91,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
                     if (NoodleCoverCache.cached(card.url, home = true) == null) {
                         ImagePrefetch.warm(poster, headers)
                         RequestLimits.optional(if (background) 6500 else 7500) {
-                            resolveHomePoster(card.url, poster, headers)
+                            resolveHomePoster(card.url, card.poster, Network.imageHeaders(card.poster, referer(card.url)))
                         }
                     }
                 }

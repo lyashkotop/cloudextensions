@@ -16,7 +16,6 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -115,13 +114,23 @@ internal object NoodlePosters {
         return imageSources(image).first().also { preferred -> wrappedListingImages[preferred] = image }
     }
 
+    // Noodle publishes two sizes under the same video ID on this CDN.
+    private fun cdnSize(video: String, listing: String?, size: Int): String? {
+        val image = listing?.toHttpUrlOrNull() ?: return null
+        val parts = image.pathSegments
+        if (image.host != "cdn2.pvvstream.pro" || parts.size != 4 ||
+            parts.first() != "videos" || parts.last() !in setOf("preview_320.jpg", "preview_800.jpg") ||
+            NoodleCatalogue.identity(video) != "watch:${parts[1]}_${parts[2]}") return null
+        return image.newBuilder().setPathSegment(3, "preview_${size}.jpg").build().toString()
+    }
+
     fun homeListingImage(url: String, poster: String?): String? {
         verifiedHomeImages[NoodleCatalogue.identity(url)]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(2)
         }?.second?.let { return it }
         val listing = listingImage(poster)
         val declared = remembered(url).orEmpty().mapNotNull(::listingImage)
-        val candidates = declared + listOfNotNull(listing)
+        val candidates = declared + listOfNotNull(cdnSize(url, listing, 800), listing, cdnSize(url, listing, 320))
         fun state(image: String) = checkedCovers[image]?.takeIf {
             System.nanoTime() - it.first < TimeUnit.SECONDS.toNanos(if (it.second) 120 else 30)
         }?.second
@@ -189,7 +198,7 @@ internal object NoodlePosters {
                 launch {
                     val requestHeaders = if (image == poster) headers else Network.replacementImageHeaders(image, url, headers)
                     val cacheVideo = url.takeIf { cacheOriginal || fastHome }
-                    results.send(image to usableImage(image, requestHeaders, timeout, cacheVideo, thumbnail = !cacheOriginal))
+                    results.send(image to usableImage(image, requestHeaders, timeout, cacheVideo, thumbnail = fastHome || !cacheOriginal))
                 }
             }
             try {
@@ -218,6 +227,11 @@ internal object NoodlePosters {
                 ?: pendingDirect ?: listingImage(poster)
         }
 
+        val player = cdnSize(url, poster, 800)
+        if (player != null) {
+            verified(listOfNotNull(player, cdnSize(url, poster, 320)), 2100, cacheOriginal = true)?.let { return it }
+        }
+
         val ready = coroutineScope {
             val detail = async {
                 val published = detailImages(2600)
@@ -228,7 +242,6 @@ internal object NoodlePosters {
                 verified(published, 3700, cacheOriginal = true)
             }
             val listing = async {
-                delay(600)
                 verified(listOfNotNull(poster), 2100, cacheOriginal = false)
             }
             val (first, other) = select {
