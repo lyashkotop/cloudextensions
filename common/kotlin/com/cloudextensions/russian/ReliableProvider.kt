@@ -304,7 +304,7 @@ open class ReliableProvider(
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
-        providerId == "TubeBDSM" -> 12
+        providerId in setOf("TubeBDSM", "NoodleMagazine") -> 12
         providerId in higherReviewConcurrency -> 8
         providerId == "Ebalka" -> 6
         requiresSearchReview || requiresListingReview -> 6
@@ -1410,7 +1410,7 @@ open class ReliableProvider(
                 val budget = when (providerId) {
                     "Strip2" -> 6_000L
                     "Ebalka" -> 2_000L
-                    "NoodleMagazine" -> 2_600L
+                    "NoodleMagazine" -> 3_600L
                     else -> RECOMMENDATION_REVIEW_MS
                 }
                 val deadline = System.nanoTime() + budget * 1_000_000L
