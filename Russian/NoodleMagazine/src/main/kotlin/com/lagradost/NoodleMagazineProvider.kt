@@ -23,7 +23,6 @@ import org.jsoup.nodes.Document
 class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,NoodlePosterSource,SearchMetadataSource {
     constructor() : this(ImagePrefetch.cacheDirectory())
 
-    private val descriptionFooter = Regex("""(?iu)(?:^|\s+)watch\s+sex\s+video\b.*?\bonline[.!…]?\s*$""")
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
     private val homemade = "домашнее/сливы/настоящее"
@@ -248,7 +247,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }
         }
         return newMovieLoadResponse(detail.title,url,TvType.NSFW,url){
-            posterUrl=detail.poster;posterHeaders=Network.headers(referer(url));plot=Metadata.plot(detail).replaceFirst(descriptionFooter, "").trimEnd();tags=detail.tags;recommendations=related
+            posterUrl=detail.poster;posterHeaders=Network.headers(referer(url));tags=detail.tags;recommendations=related
             applyVideoDuration(detail.duration)
         }
     }
