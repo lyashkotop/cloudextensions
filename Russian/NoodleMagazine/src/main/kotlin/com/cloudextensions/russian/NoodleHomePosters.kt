@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -22,26 +23,36 @@ internal class NoodleHomePosters(
     private val detail: suspend (String) -> Document,
 ) {
     private val directory = cacheDirectory?.let { File(it, "noodle-home-jpegs") }
-    private val visible = Semaphore(14)
-    private val background = Semaphore(4)
+    private val visible = Semaphore(24)
+    private val background = Semaphore(8)
     private val writes = Any()
     private val client by lazy {
         app.baseClient.newBuilder().dispatcher(Dispatcher().apply {
-            maxRequests = 20
-            maxRequestsPerHost = 18
+            maxRequests = 32
+            maxRequestsPerHost = 28
         }).build()
     }
 
-    suspend fun prepare(cards: List<VideoCard>, prefetch: Boolean = false): List<VideoCard> = coroutineScope {
+    suspend fun prepare(cards: List<VideoCard>, prefetch: Boolean = false): List<VideoCard> {
         val permits = if (prefetch) background else visible
-        val budget = if (prefetch) 2800L else 1700L
-        cards.map { card ->
-            async {
-                if (cached(card) != null) return@async card
-                val poster = RequestLimits.optional(budget) { permits.withPermit { resolve(card) } }
-                card.copy(poster = poster ?: card.poster?.let { NoodleSearchPosters.directImage(it) ?: it })
-            }
-        }.awaitAll()
+
+        suspend fun prepareBatch(batch: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
+            batch.map { card ->
+                async {
+                    if (cached(card) != null) return@async card
+                    val poster = RequestLimits.optional(budget) { permits.withPermit { resolve(card) } }
+                    if (poster == null) card else card.copy(poster = poster)
+                }
+            }.awaitAll()
+        }
+
+        val preferred = prepareBatch(cards.take(LEADING_COVERS), 2500)
+        if (preferred.all { cached(it) != null }) return preferred + cards.drop(LEADING_COVERS)
+
+        // Keep the row intact. Move a replacement forward only after decoding its actual JPEG.
+        val alternates = prepareBatch(cards.drop(LEADING_COVERS).take(4), 2100)
+        val (ready, remaining) = (preferred + alternates).partition { cached(it) != null }
+        return ready + remaining + cards.drop(preferred.size + alternates.size)
     }
 
     private fun file(card: VideoCard): File? {
@@ -59,7 +70,7 @@ internal class NoodleHomePosters(
         if (cached(card) != null) return card.poster
         val origin = card.url.toHttpUrlOrNull()?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)
             ?.build()?.toString() ?: card.url
-        val tried = mutableSetOf<String>()
+        val tried = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         suspend fun image(url: String, budget: Long): String? {
             if (!tried.add(url)) return null
@@ -82,13 +93,28 @@ internal class NoodleHomePosters(
         val larger = listing?.toHttpUrlOrNull()?.takeIf {
             it.host == "cdn2.pvvstream.pro" && it.pathSegments.lastOrNull() == "preview_320.jpg"
         }?.let { it.newBuilder().setPathSegment(it.pathSegments.lastIndex, "preview_800.jpg").build().toString() }
-        for (candidate in listOfNotNull(listing, larger)) image(candidate, 550)?.let { return it }
+        if (listing != null) image(listing, 650)?.let { return it }
 
-        val page = RequestLimits.optional(650) { detail(card.url) } ?: return null
-        if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(card.url)) return null
-        val candidates = NoodleSearchPosters.publishedImages(page)
-            .flatMap { listOfNotNull(NoodleSearchPosters.directImage(it), it) }
-        return candidates.firstNotNullOfOrNull { image(it, 650) }
+        return coroutineScope {
+            val largeImage = async { larger?.let { image(it, 850) } }
+            val declared = async {
+                val page = RequestLimits.optional(950) { detail(card.url) } ?: return@async null
+                if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(card.url)) return@async null
+                NoodleSearchPosters.publishedImages(page)
+                    .flatMap { listOfNotNull(NoodleSearchPosters.directImage(it), it) }
+                    .firstNotNullOfOrNull { image(it, 650) }
+            }
+            val (ready, other) = select {
+                largeImage.onAwait { it to declared }
+                declared.onAwait { it to largeImage }
+            }
+            if (ready == null) other.await()
+            else ready.also { other.cancel() }
+        }
+    }
+
+    companion object {
+        const val LEADING_COVERS = 3
     }
 
     private fun usableJpeg(bytes: ByteArray): Boolean {

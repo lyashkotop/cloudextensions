@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -32,6 +34,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homePosters = NoodleHomePosters(cacheDirectory) { url -> document(PageRequest(url), home = true) }
     private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextHomePermits = Semaphore(4)
+    private val homeTailJobs = ConcurrentHashMap<String, Job>()
     private val nextHomePages = ConcurrentHashMap<String, Deferred<Pair<Int, List<VideoCard>>?>>()
     private val homemade = "домашнее/сливы/настоящее"
     override val preferredTitleLanguage = "ru"
@@ -110,7 +113,20 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             prefetchNextHome(section.data, next.ifEmpty { (1..9).filter { it != shown }.shuffled() }, cards)
             cards.map(::homeResponse)
         }
+        warmHomeTail(section.data, cards)
         return newHomePageResponse(section.name,cards,cards.isNotEmpty())
+    }
+
+    private fun warmHomeTail(section: String, cards: List<SearchResponse>) {
+        if (cards.size <= NoodleHomePosters.LEADING_COVERS) return
+        homeTailJobs.remove(section)?.cancel()
+        homeTailJobs[section] = nextHomeScope.launch {
+            delay(700)
+            for (batch in cards.drop(NoodleHomePosters.LEADING_COVERS).chunked(8)) {
+                ImagePrefetch.warm(batch)
+                delay(550)
+            }
+        }
     }
 
     private suspend fun prepareHomeCards(
@@ -159,8 +175,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private fun homeResponse(card: VideoCard): SearchResponse =
         newMovieSearchResponse(card.title, card.url, TvType.NSFW) {
             val local = homePosters.cached(card)
-            posterUrl = local ?: card.poster
-            posterHeaders = if (local != null) emptyMap() else Network.imageHeaders(card.poster, referer(card.url))
+            val poster = local ?: card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }
+            posterUrl = poster
+            posterHeaders = if (local != null) emptyMap() else Network.imageHeaders(poster, referer(card.url))
         }
 
     private suspend fun reviewHomeCards(cards: List<VideoCard>, budget: Long): List<VideoCard> = coroutineScope {
