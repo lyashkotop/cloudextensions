@@ -7,7 +7,11 @@ import com.lagradost.cloudstream3.utils.*
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
@@ -57,7 +61,28 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val catalogueHosts = setOf("noodlemagazine.com", "tyler-brown.com", "hot.tyler-brown.com")
     private val homePages = NoodleCatalogue()
     private val homeOrders = ConcurrentHashMap<String, List<Int>>()
-    private val visitedHomePages = ConcurrentHashMap<String, MutableSet<Int>>()
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshing = ConcurrentHashMap.newKeySet<String>()
+    private val refreshPermits = Semaphore(2)
+
+    // Prepare a different page for the next visit without changing the current scroll order.
+    private fun prepareNextVisit(section: String, shown: Int) {
+        val cache = homeCache ?: return
+        if (!refreshing.add(section)) return
+        refreshScope.launch {
+            try {
+                delay(1000) // Give visible posters first use of the connection.
+                refreshPermits.withPermit {
+                    val next = (1..9).filter { it != shown }.random()
+                    val cards = RequestLimits.optional(8000) { homeCards(section, next) }
+                    if (!cards.isNullOrEmpty()) cache.write(section, next, reviewHomeCards(cards, 2000))
+                }
+            } finally {
+                refreshing.remove(section)
+            }
+        }
+    }
+
     private val searchPages = NoodleCatalogue()
     private fun route(query:String,page:Int,origin:String=mainUrl)=PageRequest("$origin/video/"+URLEncoder.encode(query,"UTF-8").replace("+","%20")+"?p="+(page-1),allowNotFound=true)
     private fun referer(url: String): String {
@@ -77,55 +102,35 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         val section = mainPage.firstOrNull { it.data == request.data }
         if (page < 1 || section == null) return newHomePageResponse(emptyList(), false)
         val cards = homePages.page(section.data, page) {
-            if (page != 1) {
-                val sourcePage = homeOrders[section.data]?.getOrNull(page - 1) ?: page
-                return@page homeCards(section.data, sourcePage).map(::homeResponse)
+            val cached = if (page == 1) homeCache?.read(section.data) else null
+            if (cached != null) {
+                homeOrders[section.data] = listOf(cached.number) + (1..9).filter { it != cached.number }.shuffled()
+                prepareNextVisit(section.data, cached.number)
+                return@page cached.cards.map(::homeResponse)
             }
-            val cached = homeCache?.read(section.data)
-            val previousPage = homeOrders[section.data]?.firstOrNull() ?: cached?.number
-            val visited = visitedHomePages.computeIfAbsent(section.data) { mutableSetOf() }
-            if (visited.size == 9) visited.clear()
-            if (previousPage != null) visited.add(previousPage)
-            val unseen = (1..9).filterNot(visited::contains).shuffled()
-            val order = unseen + visited.shuffled()
-            val previousCards = cached?.cards.orEmpty().mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
-            val chosen = randomFirstPage(section.data, unseen, previousCards)
-            if (chosen == null) {
-                if (cached == null) throw ErrorLoadingException("Noodle Magazine: каталог не ответил")
-                homeOrders[section.data] = listOf(cached.number) + order.filter { it != cached.number }
-                return@page cached.cards.shuffled().map(::homeResponse)
+            val order = homeOrders.compute(section.data) { _, previous ->
+                if (page != 1 && previous != null) previous
+                else (1..9).shuffled().let {
+                    if (it.first() == previous?.firstOrNull()) it.drop(1) + it.first() else it
+                }
+            }!!
+            val sourcePage = order.getOrNull(page - 1) ?: page
+            if (page != 1) return@page homeCards(section.data, sourcePage).map(::homeResponse)
+            val videos = if (sourcePage == 1) {
+                homeCards(section.data, sourcePage)
+            } else {
+                RequestLimits.optional(8000) { homeCards(section.data, sourcePage) }.orEmpty()
             }
-
-            val (shown, listed) = chosen
-            visited.add(shown)
-            homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
+            // Recover when a random page has moved or is slow to respond.
+            val shownPage = if (videos.isEmpty() && sourcePage != 1) 1 else sourcePage
+            if (shownPage != sourcePage) homeOrders[section.data] = listOf(1) + (2..9).shuffled()
+            val listed = if (shownPage == sourcePage) videos else homeCards(section.data, shownPage)
             val reviewed = reviewHomeCards(listed, 1000)
-            homeCache?.write(section.data, shown, reviewed)
-            val (fresh, repeated) = reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previousCards }
-            (fresh + repeated).map(::homeResponse)
+            homeCache?.write(section.data, shownPage, reviewed)
+            if (reviewed.isNotEmpty()) prepareNextVisit(section.data, shownPage)
+            reviewed.map(::homeResponse)
         }
         return newHomePageResponse(section.name,cards,cards.isNotEmpty())
-    }
-
-    private suspend fun randomFirstPage(
-        section: String, order: List<Int>, previous: Set<String>,
-    ): Pair<Int, List<VideoCard>>? = coroutineScope {
-        suspend fun fetch(number: Int) = RequestLimits.optional(4000) { homeCards(section, number) }
-            ?.takeIf { cards -> cards.any { NoodleCatalogue.identity(it.url) !in previous } }
-            ?.let { number to it }
-
-        if (order.size == 1) return@coroutineScope fetch(order.single())
-        val first = async { fetch(order[0]) }
-        val second = async {
-            delay(850)
-            fetch(order[1])
-        }
-        val (ready, other) = select {
-            first.onAwait { it to second }
-            second.onAwait { it to first }
-        }
-        if (ready == null) other.await()
-        else ready.also { other.cancel() }
     }
 
     private fun homeResponse(card: VideoCard): SearchResponse {
