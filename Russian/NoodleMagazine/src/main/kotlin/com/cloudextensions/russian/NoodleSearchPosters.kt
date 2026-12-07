@@ -16,10 +16,6 @@ import org.json.JSONObject
 internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider) :
     ReliableProvider(provider, "NoodleMagazine") {
     private val requests = Semaphore(8)
-    private val wrappedPreview = Regex(
-        """^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.vkuserphoto\.ru|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""",
-    )
-
     override suspend fun search(query: String, page: Int): SearchResponseList = coroutineScope {
         val result = super.search(query, page)
         val cards = result.items.mapIndexed { index, item ->
@@ -31,14 +27,6 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
             }
         }.awaitAll()
         newSearchResponseList(cards, result.hasNext)
-    }
-
-    private fun directImage(url: String): String? {
-        val address = url.toHttpUrlOrNull() ?: return null
-        if (address.host != "img.pvvstream.pro") return null
-        val (host, path) = wrappedPreview.matchEntire(address.encodedPath)?.destructured ?: return null
-        val query = address.encodedQuery?.let { "?$it" }.orEmpty()
-        return "https://$host$path$query"
     }
 
     private suspend fun repair(card: MovieSearchResponse): MovieSearchResponse {
@@ -79,5 +67,18 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
         val sources = published.mapNotNull { Metadata.imageUrl(page.baseUri(), it) }
             .flatMap { listOfNotNull(directImage(it), it) }.distinct().take(5)
         return sources.firstNotNullOfOrNull { confirmed(it) } ?: card
+    }
+    companion object {
+        private val wrappedPreview = Regex(
+            """^/preview/[^/]+/[^/]+/[0-9]+/(sun[0-9]+(?:-[0-9]+)?\.vkuserphoto\.ru|i\.mycdn\.me|iv\.okcdn\.ru)(/[^/].*)$""",
+        )
+
+        fun directImage(url: String): String? {
+            val address = url.toHttpUrlOrNull() ?: return null
+            if (address.host != "img.pvvstream.pro") return null
+            val (host, path) = wrappedPreview.matchEntire(address.encodedPath)?.destructured ?: return null
+            val query = address.encodedQuery?.let { "?$it" }.orEmpty()
+            return "https://$host$path$query"
+        }
     }
 }

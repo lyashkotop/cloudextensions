@@ -304,7 +304,7 @@ open class ReliableProvider(
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
-        providerId == "TubeBDSM" -> 12
+        providerId == "TubeBDSM" || providerId == "NoodleMagazine" -> 12
         providerId in higherReviewConcurrency -> 8
         providerId == "Ebalka" -> 6
         requiresSearchReview || requiresListingReview -> 6
@@ -1417,9 +1417,9 @@ open class ReliableProvider(
                 }
             }
             val available = recommendationCards(key, checked).map(::cachedSearchPoster)
-            if (source is NoodlePosterSource || providerId == "Strip2") {
+            if (providerId == "Strip2") {
                 SearchPosters.prepare(available, System.nanoTime() + 950_000_000L, ::repairSearchPoster, ::queuePoster,
-                    preserveOrder = providerId == "Strip2")
+                    preserveOrder = true)
             } else {
                 if (source is PosterSource) available.filterIsInstance<MovieSearchResponse>()
                     .filter { it.posterUrl.isNullOrBlank() }.take(3).forEach(::queuePoster)
@@ -1435,8 +1435,9 @@ open class ReliableProvider(
             val local = noodle?.cachedCover(url) ?: if (fromHome) noodle?.cachedHomeThumbnail(url) else null
             val ready = existing != null && (PosterRequests.confirmed(existing, headers) ||
                 existing.startsWith("file:") && runCatching { File(URI(existing)).isFile }.getOrDefault(false))
-            val poster = local ?: if (provider == null || ready && provider !is NoodlePosterSource) existing else {
-                val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
+            val needsReplacement = existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
+            val keepNoodlePoster = providerId == "NoodleMagazine" && !needsReplacement
+            val poster = local ?: if (provider == null || keepNoodlePoster || ready && provider !is NoodlePosterSource) existing else {
                 if (!needsReplacement && missingTags == null) ImagePrefetch.warm(existing, headers)
                 val budget = when {
                     providerId == "Strip2" -> 1_900L
