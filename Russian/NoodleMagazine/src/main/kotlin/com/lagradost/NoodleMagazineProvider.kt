@@ -26,8 +26,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
     private val homemade = "домашнее/сливы/настоящее"
-    private val punished = "наказал/жестко/шантаж"
-    private val groupedCategories = setOf(homemade, punished)
     override val preferredTitleLanguage = "ru"
     override val reuseConfirmedPosters = true
     override val fastHomeCovers = true
@@ -42,7 +40,6 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         "разделась" to "Разделась",
         "bdsm" to "БДСМ",
         homemade to "Домашнее",
-        punished to "Наказал",
         "рабыня" to "Рабыня",
         "spanking" to "Порка",
         "унижение" to "Унижение",
@@ -150,7 +147,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
 
     private suspend fun homeCards(category: String, page: Int): List<VideoCard> =
-        if (category in groupedCategories) groupedHomeCards(category, page) else homeCategoryCards(category, page).shuffled()
+        if (category == homemade) groupedHomeCards(category, page) else homeCategoryCards(category, page).shuffled()
 
     private suspend fun groupedHomeCards(category: String, page: Int, home: Boolean = true): List<VideoCard> = coroutineScope {
         val sections = category.split('/')
@@ -214,7 +211,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
     }
 
     override suspend fun searchCategoryPage(category: String, page: Int): SearchResponseList {
-        val cards = if (category in groupedCategories) groupedHomeCards(category, page, home = false) else categoryCards(category, page)
+        val cards = if (category == homemade) groupedHomeCards(category, page, home = false) else categoryCards(category, page)
         return newSearchResponseList(cards.map(::response), cards.isNotEmpty())
     }
     override suspend fun search(query:String):List<SearchResponse> = search(query,1).items
