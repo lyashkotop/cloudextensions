@@ -1,0 +1,70 @@
+package com.example.websites
+
+import com.cloudextensions.russian.Network
+import com.cloudextensions.russian.ReliableProvider
+import com.cloudextensions.russian.RequestLimits
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.app
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+
+/** The CloudStream library persists a poster URL without its request headers. */
+internal class Strip2LibraryCovers(source: Strip2Provider, files: File) : ReliableProvider(source) {
+    private val directory = File(files, "strip2-library-covers")
+    private val writes = Any()
+
+    override suspend fun load(url: String): LoadResponse {
+        val loaded = super.load(url)
+        val response = loaded as? MovieLoadResponse ?: return loaded
+        val path = url.toHttpUrlOrNull()?.pathSegments ?: return response
+        if (path.firstOrNull() != "video") return response
+        val video = path.getOrNull(1)
+            ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return response
+        val file = File(directory, "$video.jpg")
+        val local = RequestLimits.optional(1300) {
+            if (file.isFile && file.length() > 0) file
+            else response.posterUrl?.let { download(response, it, file) }
+        } ?: return response
+        return response.copy(
+            posterUrl = local.toURI().toASCIIString().replaceFirst("file:/", "file:///"),
+            posterHeaders = emptyMap(),
+        )
+    }
+
+    private suspend fun download(response: MovieLoadResponse, poster: String, file: File): File? {
+        val request = Request.Builder().url(poster).apply {
+            response.posterHeaders.orEmpty().forEach { (name, value) -> header(name, value) }
+        }.build()
+        val bytes = Network.read(request, app.baseClient) { res ->
+            val body = res.body?.source() ?: return@read null
+            if (!res.isSuccessful || body.request(1_048_577L)) null else body.readByteArray()
+        } ?: return null
+        if (bytes.size < 4 || bytes[0] != 0xff.toByte() || bytes[1] != 0xd8.toByte() ||
+            bytes[bytes.lastIndex - 1] != 0xff.toByte() || bytes.last() != 0xd9.toByte()
+        ) return null
+        return withContext(Dispatchers.IO) {
+            synchronized(writes) {
+                if (!directory.isDirectory && !directory.mkdirs()) return@synchronized null
+                if (file.isFile && file.length() > 0) return@synchronized file
+                val temporary = File.createTempFile("poster-", ".jpg", directory)
+                try {
+                    temporary.writeBytes(bytes)
+                    if (!temporary.renameTo(file)) return@synchronized null
+                } finally {
+                    temporary.delete()
+                }
+                var remaining = 96L * 1024 * 1024 - bytes.size
+                directory.listFiles { candidate -> candidate != file && candidate.extension == "jpg" }
+                    ?.sortedByDescending { it.lastModified() }?.forEach { candidate ->
+                        if (candidate.length() > remaining) candidate.delete()
+                        else remaining -= candidate.length()
+                    }
+                file
+            }
+        }
+    }
+}
