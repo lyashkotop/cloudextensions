@@ -200,9 +200,9 @@
     "fileHash": "sha256-ac729138af0d9990368e700ea00eaac112321612f960d4a535d3aa83b942c8a1"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/432/Strip2.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/448/Strip2.cs3",
     "status": 1,
-    "version": 432,
+    "version": 448,
     "apiVersion": 1,
     "name": "1 · RU · Strip2",
     "internalName": "Strip2",
@@ -216,8 +216,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/Strip2.jpg",
-    "fileSize": 304729,
-    "fileHash": "sha256-fd769735b09a436657e9fd459fdb86e1f79c76ce4662393e26675f379c4223a1"
+    "fileSize": 304753,
+    "fileHash": "sha256-f042c6a1410047a6a9d5cf310edefdba79f68678118f427efa4553eb89a59fba"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/432/Vpoisk.cs3",
