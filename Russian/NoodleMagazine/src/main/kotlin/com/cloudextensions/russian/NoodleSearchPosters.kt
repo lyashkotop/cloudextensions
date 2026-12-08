@@ -16,13 +16,13 @@ import org.jsoup.nodes.Document
 
 internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider) :
     ReliableProvider(provider, "NoodleMagazine") {
-    private val requests = Semaphore(8)
+    private val requests = Semaphore(12)
 
     override suspend fun search(query: String, page: Int): SearchResponseList = coroutineScope {
         val result = super.search(query, page)
-        val cards = result.items.mapIndexed { index, item ->
+        val cards = result.items.map { item ->
             async {
-                if (index >= 12 || item !is MovieSearchResponse) item
+                if (item !is MovieSearchResponse) item
                 else RequestLimits.optional(3300) {
                     requests.withPermit { repair(item) }
                 } ?: item
