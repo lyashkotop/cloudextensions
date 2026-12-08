@@ -1,5 +1,6 @@
 package com.example.websites
 
+import android.content.Context
 import com.cloudextensions.russian.Network
 import com.cloudextensions.russian.ReliableProvider
 import com.cloudextensions.russian.RequestLimits
@@ -13,8 +14,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 
 /** The CloudStream library persists a poster URL without its request headers. */
-internal class Strip2LibraryCovers(source: Strip2Provider, files: File) : ReliableProvider(source) {
-    private val directory = File(files, "strip2-library-covers")
+internal class Strip2LibraryCovers(source: Strip2Provider, context: Context) : ReliableProvider(source) {
+    private val directory = File(context.filesDir, "strip2-library-covers")
     private val writes = Any()
 
     override suspend fun load(url: String): LoadResponse {

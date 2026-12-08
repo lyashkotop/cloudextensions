@@ -14,6 +14,6 @@ class Strip2Plugin: Plugin() {
         ImagePrefetch.configure(context)
         Translation.configure(context)
         val provider = Strip2Provider().apply { name = "1. Strip2" }
-        registerMainAPI(Strip2LibraryCovers(provider, context.filesDir))
+        registerMainAPI(Strip2LibraryCovers(provider, context))
     }
 }
