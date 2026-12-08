@@ -59,9 +59,9 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         "студентки" to "Студентки",
     )
     private val spec get()=SiteSpec("NoodleMagazine",name,mainUrl,"#list_videos div.item","a[href]","div.i_info div.title",emptyList(),tagSelector="#videoTagsBar a.vtag",descriptionSelector=".l_info .description",titleLanguage=preferredTitleLanguage)
-    private val homeOrigin = "https://hot.tyler-brown.com"
+    private val homeOrigin = "https://tyler-brown.com"
     private val homeMirror = "https://noodlemagazine.com"
-    @Volatile private var preferredHomeOrigin = homeOrigin
+    @Volatile private var preferredHomeOrigin = homeMirror
     private val catalogueHosts = setOf("noodlemagazine.com", "tyler-brown.com", "hot.tyler-brown.com")
     private val homePages = NoodleCatalogue()
     private val homeOrders = ConcurrentHashMap<String, List<Int>>()
@@ -105,12 +105,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             }
             val chosen = prefetched ?: randomFirstPage(section.data, order.filter { it != previousPage }, previousCards)
                 ?.let { (number, listed) ->
-                    val ordered = prepareHomeCards(listed, previousCards)
-                    number to ordered
+                    number to prepareHomeCards(listed, previousCards) { prepareVisiblePosters(section.data, it) }
                 } ?: return@page emptyList()
 
-            val (shown, ordered) = chosen
-            val cards = prepareVisiblePosters(section.data, ordered)
+            val (shown, cards) = chosen
             visited.add(shown)
             homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
             homeCache?.write(section.data, shown, cards)
@@ -147,10 +145,20 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
         return withTimeoutOrNull(wait) { pending.await() } ?: homePosters.readyFirst(ordered)
     }
 
-    private suspend fun prepareHomeCards(listed: List<VideoCard>, previous: Set<String>): List<VideoCard> {
-        val reviewed = reviewHomeCards(listed, 750)
-        val (fresh, repeated) = reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
-        return fresh + repeated
+    private suspend fun prepareHomeCards(
+        listed: List<VideoCard>, previous: Set<String>, preparePosters: suspend (List<VideoCard>) -> List<VideoCard>,
+    ): List<VideoCard> = coroutineScope {
+        val (fresh, repeated) = listed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
+        val ordered = fresh + repeated
+        val listingPosters = ordered.associate { it.url to it.poster }
+        val metadata = async { reviewHomeCards(ordered, 750).associateBy { it.url } }
+        val images = preparePosters(ordered)
+        val details = metadata.await()
+        images.mapNotNull { card ->
+            details[card.url]?.let { reviewed ->
+                if (card.poster == listingPosters[card.url]) reviewed else reviewed.copy(poster = card.poster)
+            }
+        }
     }
 
     private fun prefetchNextHome(section: String, unseen: List<Int>, current: List<VideoCard>) {
@@ -161,9 +169,10 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
             RequestLimits.optional(7500) {
                 val page = nextHomePermits.withPermit { randomFirstPage(section, unseen, previous) }
                 page?.let { (number, listed) ->
-                    val ordered = prepareHomeCards(listed, previous)
-                    val withPosters = RequestLimits.optional(3800) { homePosters.prepare(ordered, prefetch = true) }
-                    number to (withPosters ?: homePosters.readyFirst(ordered))
+                    number to prepareHomeCards(listed, previous) { ordered ->
+                        RequestLimits.optional(3800) { homePosters.prepare(ordered, prefetch = true) }
+                            ?: homePosters.readyFirst(ordered)
+                    }
                 }
             }
         }
