@@ -1,11 +1,10 @@
 {
-  "version": 450,
-  "sourceCommit": "e1b2e22bd847b7e03aa7fa26da4112d4af13492f",
+  "version": 451,
+  "sourceCommit": "8d41a08ec92d9fa03601d01320830eca0e62efa8",
   "packageLayout": "versioned",
   "plugins": 35,
   "rebuilt": [
-    "NoodleMagazine",
-    "Strip2"
+    "NoodleMagazine"
   ],
   "dexClasses": 15732,
   "entryRegistrationsValidated": 35,
