@@ -138,8 +138,8 @@ class Strip2Provider: RussianProvider(SiteSpec(
                 if (quality != null && !QualityLinks.allowed(quality)) null else Playback.Source(media.toString(), matching?.label)
             }
         return Playback.linksFromPage(
-            name, mainUrl, document.baseUri(), document, listOfNotNull(direct) + downloads,
-            subtitleCallback, callback, useResolvedUrl = true,
+            name, mainUrl, document.baseUri(), document, downloads + listOfNotNull(direct),
+            subtitleCallback, callback,
         )
     }
 }
