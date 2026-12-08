@@ -31,7 +31,7 @@ class NoodleMagazineProvider(cacheDirectory: File?): MainAPI(),SearchPolicy,Nood
 
     private val homeCache = cacheDirectory?.let { NoodleHomeCache(File(it, "noodle-home-v2")) }
     private val homeDetailPermits = Semaphore(4)
-    private val homePosters = NoodleHomePosters(cacheDirectory) { url -> document(PageRequest(url), home = true) }
+    internal val homePosters = NoodleHomePosters(cacheDirectory) { url -> document(PageRequest(url), home = true) }
     private val nextHomeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nextHomePermits = Semaphore(4)
     private val homeTailJobs = ConcurrentHashMap<String, Job>()

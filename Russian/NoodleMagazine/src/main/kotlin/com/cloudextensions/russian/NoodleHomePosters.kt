@@ -80,19 +80,7 @@ internal class NoodleHomePosters(
 
         suspend fun image(url: String, budget: Long): String? {
             if (!tried.add(url)) return null
-            return RequestLimits.optional(budget) {
-                val req = Request.Builder().url(url)
-                Network.imageHeaders(url, origin).forEach { (key, value) -> req.header(key, value) }
-                val bytes = Network.read(req.build(), client) { response ->
-                    val body = response.body?.source() ?: return@read null
-                    if (!response.isSuccessful || body.request(1_048_577L)) null else body.readByteArray()
-                } ?: return@optional null
-                withContext(Dispatchers.IO) {
-                    if (!usableJpeg(bytes)) return@withContext null
-                    save(card, bytes)
-                    url
-                }
-            }
+            return if (verify(card, url, Network.imageHeaders(url, origin), budget)) url else null
         }
 
         val listing = card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }
@@ -116,6 +104,22 @@ internal class NoodleHomePosters(
             else ready.also { other.cancel() }
         }
     }
+
+    suspend fun verify(card: VideoCard, url: String, headers: Map<String, String>, budget: Long): Boolean =
+        RequestLimits.optional(budget) {
+            val request = Request.Builder().url(url).apply {
+                headers.forEach { (name, value) -> header(name, value) }
+            }.build()
+            val bytes = Network.read(request, client) { response ->
+                val body = response.body?.source() ?: return@read null
+                if (!response.isSuccessful || body.request(1_048_577L)) null else body.readByteArray()
+            } ?: return@optional false
+            withContext(Dispatchers.IO) {
+                if (!usableJpeg(bytes)) return@withContext false
+                save(card, bytes)
+                true
+            }
+        } == true
 
     fun displayUrl(card: VideoCard): String? =
         largerPreview(card) ?: card.poster?.let { NoodleSearchPosters.directImage(it) ?: it }

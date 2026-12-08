@@ -32,6 +32,9 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
     }
 
     private suspend fun repair(card: MovieSearchResponse): MovieSearchResponse {
+        val video = VideoCard(card.name, card.url, card.posterUrl)
+        val covers = provider.homePosters
+        covers.cached(video)?.let { return card.copy(posterUrl = it, posterHeaders = emptyMap()) }
         val existing = card.posterUrl
         val headers = card.posterHeaders.orEmpty()
         val tried = mutableSetOf<String>()
@@ -39,9 +42,9 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
         suspend fun confirmed(image: String): MovieSearchResponse? {
             if (!tried.add(image)) return null
             val imageHeaders = Network.replacementImageHeaders(image, card.url, headers)
-            return if (PosterRequests.available(image, imageHeaders, 900)) {
-                card.copy(posterUrl = image, posterHeaders = imageHeaders)
-            } else null
+            if (!covers.verify(video, image, imageHeaders, 1000)) return null
+            val local = covers.cached(video)
+            return card.copy(posterUrl = local ?: image, posterHeaders = if (local != null) emptyMap() else imageHeaders)
         }
 
         if (existing != null) {
@@ -51,7 +54,7 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
             }
         }
 
-        val page = RequestLimits.optional(1350) { provider.posterPage(card.url) } ?: return card
+        val page = RequestLimits.optional(1700) { provider.posterPage(card.url) } ?: return card
         if (NoodleCatalogue.identity(page.baseUri()) != NoodleCatalogue.identity(card.url)) return card
         val sources = publishedImages(page).flatMap { listOfNotNull(directImage(it), it) }.distinct().take(5)
         return sources.firstNotNullOfOrNull { confirmed(it) } ?: card
