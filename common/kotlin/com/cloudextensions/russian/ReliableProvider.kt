@@ -302,7 +302,7 @@ open class ReliableProvider(
             ready
         } }.awaitAll()
     }
-    private data class Review(val allowed:Boolean,val detail:LoadResponse?,val title:String?=detail?.name)
+    private data class Review(val allowed:Boolean,val detail:LoadResponse?,val title:String?=detail?.name, val poster:String?=null)
     private val reviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val homeReviews=java.util.Collections.synchronizedMap(BoundedMap<CardKey,Pair<Long,Review>>(128))
     private val reviewPermits = Semaphore(when {
@@ -346,7 +346,11 @@ open class ReliableProvider(
                                 reader.searchMetadata(destination ?: card.url)
                             }
                             else reader.searchMetadata(card.url)
-                            Review(accepts(meta.title, meta.tags + Metadata.cardTags(card.url), meta.description), null, meta.title)
+                            val poster = if (providerId == "TubeBDSM") {
+                                val destination = Metadata.tubeOutboundDestination(card.url)?.toString() ?: card.url
+                                AggregatorPages.analdinCover(destination, meta.poster)
+                            } else null
+                            Review(accepts(meta.title, meta.tags + Metadata.cardTags(card.url), meta.description), null, meta.title, poster)
                         } else {
                             val detail = source.load(card.url) ?: return@optional null
                             Review(accepts(detail.name, detail.tags.orEmpty() + Metadata.cardTags(card.url), detail.plot), detail)
@@ -377,7 +381,10 @@ open class ReliableProvider(
             val full = approved.title?.let {
                 Metadata.title(card.url, listOf(it), language = titleLanguage, fromDetail = true)
             } ?: card.name
-            return if (card is MovieSearchResponse) card.copy(name = full) else card
+            if (card !is MovieSearchResponse) return card
+            val poster = approved.poster ?: return card.copy(name = full)
+            val referer = Metadata.tubeOutboundDestination(card.url)?.toString() ?: card.url
+            return card.copy(name = full, posterUrl = poster, posterHeaders = Network.imageHeaders(poster, referer))
         }
 
         if (items.size <= returnAfter) return@coroutineScope items.map { card ->

@@ -346,6 +346,16 @@ fun main(args:Array<String>) {
     verify(Translation.parseWikidata(wikidata, "медсестра", "ru", "en") == "nurse" &&
         Translation.parseWikidata(wikidata, "мед", "ru", "en") == null,
         "Wikidata uses an exact match in the input language and a label in the target language")
+    val analdinUrl = "https://www.analdin.xxx/videos/485608/example/"
+    val analdinImage = "https://i.analdin.com/contents/videos_screenshots/485000/485608/preview.jpg"
+    val analdinPage = Jsoup.parse("""
+        <title>Sample Video / Analdin.com</title>
+        <script>var flashvars = {preview_url: '$analdinImage'};</script>
+        """, analdinUrl)
+    val analdinSpec = SiteSpec("TubeBDSM", "TubeBDSM", "https://www.tubebdsm.com", ".card", "a", "h1", emptyList())
+    verify(AggregatorPages.detail(analdinPage, analdinSpec).poster == analdinImage, "Read the current Analdin player cover")
+    analdinPage.setBaseUri(analdinUrl.replace("485608", "485609"))
+    verify(AggregatorPages.detail(analdinPage, analdinSpec).poster != analdinImage, "Reject another video's player cover")
     val spec=SiteSpec("Test","Test","https://example.org",".card","a[href]",".title",listOf(Section("Latest","/")))
     val listing=Jsoup.parse("""<div class=card><a href='/video/1/' title='A complete original title'><img src='data:image/gif;base64,x' data-original='/poster.jpg'><span class=title>A complete…</span></a><span class=duration>02:03</span></div><div class=card><a href='/video/1/' title='duplicate'>duplicate</a></div><div class=card><a href='/video/2/' title='gay'>blocked</a></div>""","https://example.org/")
     val cards=Metadata.cards(listing,spec)

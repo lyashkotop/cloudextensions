@@ -54,6 +54,22 @@ object AggregatorPages {
             Metadata.tag(item.optString("name"))
         }
     }
+    private val analdinVideoPath = Regex("""^/videos/(\d+)(?:/.*)?$""")
+    private val analdinPreview = Regex("""\bpreview_url\s*:\s*['"]([^'"]+)['"]""")
+
+    internal fun analdinCover(video: String, image: String?): String? {
+        val address = video.toHttpUrlOrNull() ?: return null
+        if (address.host.removePrefix("www.") != "analdin.xxx") return null
+        val id = analdinVideoPath.matchEntire(address.encodedPath)?.groupValues?.get(1) ?: return null
+        val poster = image?.toHttpUrlOrNull() ?: return null
+        val parts = poster.pathSegments
+        return image.takeIf {
+            poster.isHttps && poster.host == "i.analdin.com" && parts.size == 5 &&
+                parts.take(2) == listOf("contents", "videos_screenshots") &&
+                parts[3] == id && parts[4] == "preview.jpg"
+        }
+    }
+
     fun detail(page:Document,spec:SiteSpec):VideoDetail {
         val address = URI(page.baseUri())
         val mobileDrTuber = address.host == "m.drtuber.com"
@@ -70,7 +86,15 @@ object AggregatorPages {
         val base = Metadata.detail(page, listing.copy(
             descriptionSelector = ".VideoDescription, .video-desc, .vp-description", detailTitleSelector = titleSelector,
         )).let { detail ->
-            if (analdin) detail.copy(title = detail.title.replace(Regex("""(?i)\s*/\s*Analdin\.com\s*$"""), ""))
+            if (analdin) {
+                val poster = page.select("script").firstNotNullOfOrNull { script ->
+                    analdinPreview.findAll(script.data()).firstNotNullOfOrNull {
+                        analdinCover(page.baseUri(), it.groupValues[1])
+                    }
+                }
+                detail.copy(title = detail.title.replace(Regex("""(?i)\s*/\s*Analdin\.com\s*$"""), ""),
+                    poster = poster ?: detail.poster)
+            }
             else detail
         }
         val item=video(page)

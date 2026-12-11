@@ -118,6 +118,10 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
   }
   val listingPoster=Metadata.savedPoster(url)
   val result=loadDocument(url, document)
+  available.poster?.takeIf { it.toHttpUrlOrNull()?.host == "i.analdin.com" }?.let {
+   result.posterUrl = it
+   Metadata.rememberPoster(url, it)
+  }
   val extra=partner?.await()
   if(extra!=null){
    if(result.plot.isNullOrBlank())result.plot=Metadata.description(extra.plot,result.name)
@@ -125,7 +129,8 @@ class TubeBDSMProvider: RussianProvider(SiteSpec(
    if(result.duration==null)result.duration=extra.duration
    if(result.recommendations.isNullOrEmpty())result.recommendations=extra.recommendations
   }
-  val fromListing=URI(url).host==URI(mainUrl).host && listingPoster!=null && result.posterUrl==listingPoster
+  val fromListing=URI(url).host==URI(mainUrl).host && listingPoster!=null && result.posterUrl==listingPoster &&
+   result.posterUrl?.toHttpUrlOrNull()?.host != "i.analdin.com"
   if(result is MovieLoadResponse)result.posterHeaders=Network.imageHeaders(result.posterUrl,if(fromListing)mainUrl else document.baseUri())
   result
  }
