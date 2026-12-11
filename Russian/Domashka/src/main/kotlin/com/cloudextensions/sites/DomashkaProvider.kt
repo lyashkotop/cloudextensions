@@ -86,11 +86,13 @@ private object DomashkaHome : AbstractCoroutineContextElement(Key) {
     object Key : CoroutineContext.Key<DomashkaHome>
 }
 
+private const val DOMASHKA_HOST = "domashka9.site"
+
 class DomashkaProvider : RussianProvider(
     SiteSpec(
         id = "Domashka",
         title = "1. Domashka.live",
-        origin = "https://domashka.live",
+        origin = "https://$DOMASHKA_HOST",
         cards = ".thumb[data-vw]:has(a.thumb__preview[href^=/][href$=.html])",
         link = "a.thumb__preview[href]",
         titleSelector = ".thumb__title",
@@ -150,8 +152,17 @@ class DomashkaProvider : RussianProvider(
     override suspend fun searchRequest(term: String): PageRequest =
         PageRequest(mainUrl.toHttpUrl().newBuilder().encodedPath("/search/").addQueryParameter("q", term).build().toString())
 
-    private suspend fun fetch(request: PageRequest): Document =
-        super.page(request.copy(headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE)))
+    private suspend fun fetch(request: PageRequest): Document {
+        val address = request.url.toHttpUrl()
+        // Saved CloudStream cards can still point at the old, parked domain.
+        val url = if (address.host.removePrefix("www.") == "domashka.live") {
+            address.newBuilder().scheme("https").host(DOMASHKA_HOST).build().toString()
+        } else request.url
+        return super.page(request.copy(
+            url = url,
+            headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE),
+        ))
+    }
 
     override suspend fun page(request: PageRequest): Document {
         val original = fetch(request)
@@ -252,7 +263,7 @@ class DomashkaProvider : RussianProvider(
                 return true
             }
         }
-        return Playback.linksFromPage(name, mainUrl, data, document, emptyList(), subtitleCallback, callback)
+        return Playback.linksFromPage(name, mainUrl, document.baseUri(), document, emptyList(), subtitleCallback, callback)
     }
 
     private companion object {
