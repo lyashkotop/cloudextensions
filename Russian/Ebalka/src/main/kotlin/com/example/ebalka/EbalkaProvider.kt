@@ -33,7 +33,8 @@ import org.jsoup.nodes.Document
 private const val DEFAULT_RUSSIAN_HOST = "ebalko.1bigboss.top"
 private const val HOME_SNAPSHOT_MAX_AGE_MS = 7 * 86_400_000L
 private const val LATEST_PATH = "/latest-videos/"
-private const val LATEST_BLOCK = "#list_videos_latest_videos_items, #list_videos_latest_videos"
+private const val LATEST_BLOCK = "#list_videos_most_recent_videos_items, #list_videos_latest_videos_items"
+private const val CATALOGUE_SEARCH_PAGES = 10
 
 class EbalkaProvider: RussianProvider(SiteSpec(
     id="Ebalka", title="Ebalka", origin="https://$DEFAULT_RUSSIAN_HOST",
@@ -153,7 +154,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             link.absUrl("href").toHttpUrlOrNull()?.takeIf { address ->
                 address.host == actual.host && address.query == null &&
                     address.pathSegments.firstOrNull() == "latest-videos" &&
-                    (address.pathSegments.getOrNull(1)?.toIntOrNull() ?: 0) in 2..6
+                    (address.pathSegments.getOrNull(1)?.toIntOrNull() ?: 0) in 2..CATALOGUE_SEARCH_PAGES
             }
         }.distinct().sortedBy { it.pathSegments[1].toInt() }
         val pages = coroutineScope {
@@ -161,7 +162,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 async {
                     RequestLimits.optional(2_200) {
                         Network.cataloguePage(request.copy(url = address.toString()), actual.toString())
-                            .takeIf { it.baseUri().toHttpUrlOrNull() == address }
+                            .takeIf { it.baseUri().toHttpUrlOrNull() == address && it.selectFirst(spec.cards) != null }
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -177,6 +178,12 @@ class EbalkaProvider: RussianProvider(SiteSpec(
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
         val russian = async { RequestLimits.optional(3500) { russianPage(request, target, requireCards = true) } }
+        val frontPage = if (target.encodedPath == LATEST_PATH && target.query == null) {
+            async {
+                delay(700)
+                latestFromFrontPage(request, target)
+            }
+        } else null
         val fallback = async {
             delay(200)
             val english = target.newBuilder().host(englishHost).build()
@@ -192,14 +199,15 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val first = russian.await()
         if (first?.selectFirst(spec.cards) != null) {
             fallback.cancel()
+            frontPage?.cancel()
             return@coroutineScope first
         }
-        fallback.await() ?: first ?: if (target.encodedPath == LATEST_PATH && target.query == null) {
-            latestFromFrontPage(request, target)
-                ?: throw ErrorLoadingException("Ebalka: раздел «Новинки» временно недоступен.")
-        } else {
-            throw ErrorLoadingException("Ebalka: раздел временно недоступен на обоих адресах.")
+        val alternate = fallback.await() ?: first
+        if (alternate != null) {
+            frontPage?.cancel()
+            return@coroutineScope alternate
         }
+        frontPage?.await() ?: throw ErrorLoadingException("Ebalka: раздел временно недоступен на зеркалах.")
     }
 
     private suspend fun latestFromFrontPage(request: PageRequest, target: HttpUrl): Document? = coroutineScope {
@@ -290,7 +298,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             launch {
                 if (index > 0) {
                     val headStart = if (video != null && host != DEFAULT_RUSSIAN_HOST) 300L else 0L
-                    delay(index * 125L + headStart)
+                    val catalogueHeadStart = if (requireCards || requireLatest) 475L else 0L
+                    delay(index * 125L + headStart + catalogueHeadStart)
                 }
                 replies.send(requestMirror(request, url, host))
             }
@@ -358,7 +367,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         if (page == 1 && spec.sections.any { it.path == request.data }) {
             val file = ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-home/${request.data.hashCode()}.json") }
             if (file != null) {
-                if (result == null) return readHomeSnapshot(file, request)
+                if (rows.isEmpty()) return readHomeSnapshot(file, request)
                 if (rows.isNotEmpty()) saveHomeSnapshot(file, request.data, rows.flatMap { it.list })
             }
         }
