@@ -24,6 +24,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
@@ -402,22 +404,99 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         return newSearchResponseList(localizeListing(result.items), result.hasNext)
     }
 
+    private val coverSlots = Semaphore(20)
+    private val coverClient by lazy {
+        com.lagradost.cloudstream3.app.baseClient.newBuilder().dispatcher(okhttp3.Dispatcher().apply {
+            maxRequestsPerHost = 20
+        }).build()
+    }
+
+    private suspend fun homeCover(card: SearchResponse): SearchResponse? {
+        val image = card.posterUrl ?: return null
+        if (card !is MovieSearchResponse) return null
+        val id = card.url.toHttpUrlOrNull()?.let(::videoId) ?: return card
+        val folder = ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-covers") }
+        val file = folder?.let { File(it, "$id.jpg") }
+        if (file != null && file.isFile && file.length() > 512) {
+            return card.copy(posterUrl = file.toURI().toString(), posterHeaders = emptyMap())
+        }
+        val headers = card.posterHeaders.orEmpty()
+        if (PosterRequests.confirmed(image, headers)) return card
+        val request = okhttp3.Request.Builder().url(image)
+        headers.forEach { (key, value) -> request.header(key, value) }
+        val bytes = Network.read(request.build(), coverClient) { response ->
+            val body = response.body ?: return@read null
+            if (!response.isSuccessful || body.contentLength() > 512_000) return@read null
+            val source = body.source()
+            if (source.request(512_001)) return@read null
+            val data = source.readByteArray()
+            if (data.size <= 512) return@read null
+            val jpeg = data[0] == 0xff.toByte() && data[1] == 0xd8.toByte()
+            val webp = String(data, 8, 4, Charsets.US_ASCII) == "WEBP"
+            data.takeIf { jpeg || webp }
+        } ?: return null
+        PosterRequests.decoded(image, headers)
+        if (file == null) return card
+        return withContext(Dispatchers.IO) {
+            try {
+                folder.mkdirs()
+                val temp = File.createTempFile("cover-", ".tmp", folder)
+                try {
+                    temp.writeBytes(bytes)
+                    if (temp.renameTo(file)) card.copy(posterUrl = file.toURI().toString(), posterHeaders = emptyMap())
+                    else card
+                } finally {
+                    temp.delete()
+                }
+            } catch (_: IOException) { card }
+        }
+    }
+
+    private suspend fun withHomeCovers(cards: List<SearchResponse>, deadline: Long): List<SearchResponse> {
+        val accepted = java.util.concurrent.ConcurrentHashMap<String, SearchResponse>()
+        RequestLimits.optional(((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1)) {
+            coroutineScope {
+                val rowSlots = Semaphore(5)
+                cards.map { card ->
+                    async {
+                        rowSlots.withPermit {
+                            coverSlots.withPermit {
+                                RequestLimits.optional(1_500) { homeCover(card) }?.let { accepted[card.url] = it }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        return cards.mapNotNull { accepted[it.url] }
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        // Leave time inside the homepage listing deadline to restore a saved row.
+        val started = System.nanoTime()
+        if (page == 1 && request.data == LATEST_PATH) withContext(Dispatchers.IO) {
+            ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-covers") }?.listFiles()
+                ?.filter { it.extension == "jpg" }?.sortedByDescending { it.lastModified() }
+                ?.forEachIndexed { index, file ->
+                    if (index >= 500 || System.currentTimeMillis() - file.lastModified() > HOME_SNAPSHOT_MAX_AGE_MS) file.delete()
+                }
+        }
         val result = RequestLimits.optional(5_200) { super.getMainPage(page, request) }
-        val rows = result?.items.orEmpty().filter { it.list.isNotEmpty() }
-            .map { row -> row.copy(list = localizeListing(row.list)) }
+        val deadline = minOf(started + 5_600_000_000L, System.nanoTime() + 2_800_000_000L)
+        val rows = result?.items.orEmpty().mapNotNull { row ->
+            val visible = withHomeCovers(row.list, deadline)
+            if (visible.isEmpty()) null else row.copy(list = localizeListing(visible))
+        }
         if (page == 1 && spec.sections.any { it.path == request.data }) {
             val file = ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-home/${request.data.hashCode()}.json") }
             if (file != null) {
-                if (rows.isEmpty()) return readHomeSnapshot(file, request)
-                if (rows.isNotEmpty()) saveHomeSnapshot(file, request.data, rows.flatMap { it.list })
+                if (rows.isEmpty()) return readHomeSnapshot(file, request, deadline)
+                saveHomeSnapshot(file, request.data, result?.items.orEmpty().flatMap { it.list })
             }
         }
         return newHomePageResponse(rows, result?.hasNext == true && rows.isNotEmpty())
     }
 
-    private suspend fun readHomeSnapshot(file: File, request: MainPageRequest): HomePageResponse = withContext(Dispatchers.IO) {
+    private suspend fun readHomeSnapshot(file: File, request: MainPageRequest, deadline: Long): HomePageResponse = withContext(Dispatchers.IO) {
         val empty = newHomePageResponse(emptyList(), false)
         if (!file.isFile || file.length() !in 1..262_144 ||
             System.currentTimeMillis() - file.lastModified() !in 0..HOME_SNAPSHOT_MAX_AGE_MS) {
@@ -443,7 +522,8 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 posterHeaders = Network.imageHeaders(posterUrl, url)
             }
         }
-        if (visible.isEmpty()) empty else newHomePageResponse(request.name, visible, false)
+        val checked = withHomeCovers(visible, deadline)
+        if (checked.isEmpty()) empty else newHomePageResponse(request.name, checked, false)
     }
 
     private suspend fun saveHomeSnapshot(file: File, route: String, cards: List<SearchResponse>) = withContext(Dispatchers.IO) {
