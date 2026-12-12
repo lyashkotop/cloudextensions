@@ -22,6 +22,7 @@ fun main(args: Array<String>) {
             7 to "Пример о порке",
             8 to "Беседа перед поркой",
             9 to "Ещё одна порка",
+            10 to "Порка, десятый пример",
             88 to "Ролик про порок",
             89 to "Порка, посторонняя рекомендация",
             90 to "Порка в трендах",
@@ -88,7 +89,8 @@ fun main(args: Array<String>) {
                         1 -> search(cards(1, 2, 92), pager("/videos", 2) + pager("/search", 2))
                         2 -> search(cards(88, 2), pager("/search", 3))
                         3 -> search(cards(2, 3, 4, 5, 6, 7, 8, 91), pager("/search", 4))
-                        4 -> search(cards(9))
+                        4 -> search(cards(9), pager("/search", 5))
+                        5 -> search(cards(10))
                         else -> search("")
                     }
                 path == "/search" && mode == "feed" ->
@@ -213,15 +215,15 @@ fun main(args: Array<String>) {
                 val ids = first.items.map { it.url.substringAfterLast('/').toInt() }
                 println("$mode first=$ids hasNext=${first.hasNext}")
                 if (mode == "native") {
-                    check(ids == (1..8).toList()) {
-                        "Expected eight unique ordered matches, got $ids"
+                    check(ids == (1..9).toList()) {
+                        "Expected nine unique ordered matches, got $ids"
                     }
                     check(
-                        first.hasNext && ("порка" to 3) in requested && ("порка" to 4) !in requested
+                        first.hasNext && ("порка" to 4) in requested && ("порка" to 5) !in requested
                     )
                     val following = api.search("порка", 2)
                     check(
-                        following.items.map { it.url.substringAfterLast('/') } == listOf("9") &&
+                        following.items.map { it.url.substringAfterLast('/') } == listOf("10") &&
                             !following.hasNext
                     )
                 } else {
