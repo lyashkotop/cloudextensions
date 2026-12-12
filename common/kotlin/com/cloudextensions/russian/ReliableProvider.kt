@@ -10,9 +10,7 @@ import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
@@ -51,11 +49,6 @@ private const val REMOVED_CACHE_SIZE = 128
 private const val REMOVED_TTL_NS = 300_000_000_000L
 private const val TITLE_TIMEOUT_MS = 2500L
 private const val TITLE_BUDGET_NS = 3_000_000_000L
-private const val POSTER_SLOTS = 12
-private const val POSTER_CACHE_SIZE = 256
-private const val POSTER_TTL_NS = 90_000_000_000L
-private const val POSTER_QUEUE_SIZE = 48
-private const val NOODLE_WORKERS = 3
 private const val REVIEW_CACHE_SIZE = 128
 private const val MAX_REVIEW_SLOTS = 12
 private const val HIGH_REVIEW_SLOTS = 8
@@ -73,11 +66,10 @@ private const val HOME_CHECK_NS = 6_000_000_000L
 private const val HOME_SAMPLE = 12
 private const val TUBE_QUEUE_MS = 9_000L
 private const val FETCH_MS = 3_000L
-private const val COVER_NS = 1_200_000_000L
 private const val HOME_RESERVE_NS = 6_000_000_000L
 private const val LARGE_ROW_SIZE = 24
 private const val ROW_SIZE = 20
-private const val PRIORITY_CARDS = 3
+internal const val PRIORITY_CARDS = 3
 private const val SEARCH_HISTORY_SIZE = 32
 private const val EXTENDED_REVIEW_MS = 10_000L
 private const val DEFAULT_REVIEW_MS = 6_500L
@@ -101,12 +93,6 @@ private const val TAGS_MS = 5700L
 private const val STRIP_DETAIL_MS = 6_000L
 private const val EBALKA_DETAIL_MS = 2_000L
 private const val NOODLE_DETAIL_MS = 5_500L
-private const val DETAIL_MARGIN_NS = 950_000_000L
-private const val POSTER_SAMPLE = 3
-private const val STRIP_POSTER_MS = 1_900L
-private const val HOME_POSTER_MS = 350L
-private const val NOODLE_POSTER_MS = 4_800L
-private const val REPLACEMENT_MS = 1_600L
 private const val PLAYER_TIMEOUT_MS = 45_000L
 
 private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
@@ -126,7 +112,7 @@ private val higherReviewConcurrency =
         "XHamster",
         "Xnxx",
     )
-private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
+internal const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
 private val slowFirstPageSources =
     setOf(
         "Vpoisk",
@@ -162,7 +148,6 @@ private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
 private const val PERDOL_HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
 const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 3_500L
-private const val EXISTING_POSTER_REPAIR_MS = 250L
 private val cardPrefetchSlots = Semaphore(2)
 
 /** UI request bounds and one real preview shared by the search and detail response. */
@@ -233,7 +218,9 @@ open class ReliableProvider(
 
     private val firstPageMergeMs =
         when (providerId) {
-            "RoughXXXTube", "TubeBDSM", "TubeSafari" -> SHORT_MERGE_MS
+            "RoughXXXTube",
+            "TubeBDSM",
+            "TubeSafari" -> SHORT_MERGE_MS
             else -> FIRST_PAGE_MERGE_MS
         }
 
@@ -291,7 +278,11 @@ open class ReliableProvider(
             when {
                 listingImage?.startsWith("file:") == true -> emptyMap()
                 listingImage != null && listingImage != image ->
-                    resolvedPosterHeaders(listingImage, card.url, card.posterHeaders.orEmpty())
+                    covers.resolvedPosterHeaders(
+                        listingImage,
+                        card.url,
+                        card.posterHeaders.orEmpty(),
+                    )
                 else ->
                     Network.imageHeaders(listingImage, mainUrl.trimEnd('/') + "/") +
                         card.posterHeaders.orEmpty()
@@ -349,212 +340,9 @@ open class ReliableProvider(
         }
     }
 
-    private val posterPermits = Semaphore(POSTER_SLOTS)
-
-    private data class PosterKey(
-        val video: String,
-        val poster: String?,
-        val headers: Map<String, String>,
-    )
-
-    private val resolvedPosters =
-        java.util.Collections.synchronizedMap(
-            BoundedMap<PosterKey, Pair<Long, String>>(POSTER_CACHE_SIZE)
-        )
-
-    private fun cachedPoster(key: PosterKey): String? =
-        resolvedPosters[key]
-            ?.takeIf {
-                System.nanoTime() - it.first < POSTER_TTL_NS &&
-                    (!it.second.startsWith("file:") ||
-                        runCatching { File(URI(it.second)).isFile }.getOrDefault(false))
-            }
-            ?.second
-
-    private suspend fun resolvePoster(
-        provider: PosterSource,
-        url: String,
-        poster: String?,
-        headers: Map<String, String>,
-        home: Boolean = false,
-        timeoutMs: Long = provider.posterTimeoutMs,
-    ): String? {
-        val key = PosterKey(videoKey(url), poster, headers.toMap())
-        cachedPoster(key)?.let {
-            return it
-        }
-        suspend fun resolve() =
-            if (home) provider.resolveHomePoster(url, poster, headers)
-            else provider.resolvePoster(url, poster, headers)
-        val resolved =
-            if (!home && preferRussianSearch) {
-                posterPermits.withPermit { RequestLimits.optional(timeoutMs) { resolve() } }
-            } else RequestLimits.optional(timeoutMs) { posterPermits.withPermit { resolve() } }
-        if (resolved != null && resolved != poster)
-            resolvedPosters[key] = System.nanoTime() to resolved
-        return resolved
-    }
-
-    private val queuedHomePosters = ConcurrentHashMap.newKeySet<String>()
     private val detailPrefetch =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + Network.Background)
-    private val pendingHomePosters by lazy {
-        Channel<MovieSearchResponse>(POSTER_QUEUE_SIZE).also { queue ->
-            repeat(if (source is NoodlePosterSource) NOODLE_WORKERS else 2) {
-                detailPrefetch.launch {
-                    val provider = source as? PosterSource ?: return@launch
-                    for (card in queue) {
-                        try {
-                            val headers = card.posterHeaders.orEmpty()
-                            val poster = resolvePoster(provider, card.url, card.posterUrl, headers)
-                            if (poster != null && poster != card.posterUrl) {
-                                Metadata.rememberPoster(card.url, poster)
-                                ImagePrefetch.warm(
-                                    poster,
-                                    resolvedPosterHeaders(poster, card.url, headers),
-                                )
-                            }
-                        } catch (_: LinkageError) {} finally {
-                            queuedHomePosters.remove(videoKey(card.url))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun queueHomePoster(card: MovieSearchResponse) {
-        if (source !is NoodlePosterSource && providerId != "Strip2") return
-        queuePoster(card)
-    }
-
-    private fun queuePoster(card: MovieSearchResponse) {
-        val key = videoKey(card.url)
-        if (queuedHomePosters.add(key) && pendingHomePosters.trySend(card).isFailure) {
-            queuedHomePosters.remove(key)
-        }
-    }
-
-    private fun resolvedPosterHeaders(
-        poster: String,
-        url: String,
-        headers: Map<String, String>,
-    ): Map<String, String> =
-        if (poster.startsWith("file:")) emptyMap()
-        else Network.replacementImageHeaders(poster, url, headers)
-
-    private fun fastHomeCards(items: List<SearchResponse>): List<SearchResponse> =
-        items.mapIndexed { index, card ->
-            if (card !is MovieSearchResponse) return@mapIndexed card
-            val headers = card.posterHeaders.orEmpty()
-            val original = card.posterUrl
-            val resolved = cachedSearchPoster(card).posterUrl
-            if (resolved != null && resolved != original) {
-                card.copy(
-                    posterUrl = resolved,
-                    posterHeaders = resolvedPosterHeaders(resolved, card.url, headers),
-                )
-            } else {
-                if (
-                    original.isNullOrBlank() ||
-                        (index < PRIORITY_CARDS && !PosterRequests.confirmed(original, headers)) ||
-                        PosterRequests.knownUnavailable(original, headers)
-                ) {
-                    queueHomePoster(card)
-                }
-                card
-            }
-        }
-
-    private suspend fun repairSearchPoster(card: MovieSearchResponse): MovieSearchResponse {
-        val provider = source as? PosterSource ?: return SearchPosters.repairFromDetail(card)
-        val headers = card.posterHeaders.orEmpty()
-        val poster =
-            if (provider is NoodlePosterSource && preferRussianSearch) {
-                Network.catalogue {
-                    resolvePoster(provider, card.url, card.posterUrl, headers, timeoutMs = 7_800L)
-                }
-            } else resolvePoster(provider, card.url, card.posterUrl, headers)
-        if (poster == null || poster == card.posterUrl) {
-            return if (provider is NoodlePosterSource) card
-            else SearchPosters.repairFromDetail(card)
-        }
-        Metadata.rememberPoster(card.url, poster)
-        return card.copy(
-            posterUrl = poster,
-            posterHeaders = resolvedPosterHeaders(poster, card.url, headers),
-        )
-    }
-
-    private fun cachedSearchPoster(item: SearchResponse): SearchResponse {
-        if (
-            item !is MovieSearchResponse ||
-                (source !is NoodlePosterSource && providerId != "Strip2")
-        )
-            return item
-        val headers = item.posterHeaders.orEmpty()
-        val original = item.posterUrl
-        val image =
-            (source as? NoodlePosterSource)?.cachedCover(item.url)
-                ?: cachedPoster(PosterKey(videoKey(item.url), original, headers))
-                ?: (source as? NoodlePosterSource)?.listingPoster(original)?.takeUnless {
-                    it == original
-                }
-                ?: return item
-        return item.copy(
-            posterUrl = image,
-            posterHeaders = resolvedPosterHeaders(image, item.url, headers),
-        )
-    }
-
-    private suspend fun prepareNoodleSearchPosters(
-        items: List<SearchResponse>
-    ): List<SearchResponse> =
-        SearchPosters.prepareAll(items, NOODLE_SEARCH_POSTER_BUDGET_MS, ::repairSearchPoster).also {
-            ImagePrefetch.warm(it, priority = true)
-        }
-
-    private suspend fun withResolvedPosters(
-        items: List<SearchResponse>,
-        missingOnly: Boolean = false,
-        home: Boolean = false,
-    ): List<SearchResponse> = coroutineScope {
-        val provider = source as? PosterSource ?: return@coroutineScope items
-        items
-            .mapIndexed { index, item ->
-                async {
-                    if (
-                        item !is MovieSearchResponse ||
-                            (missingOnly && !item.posterUrl.isNullOrBlank())
-                    )
-                        return@async item
-                    val headers = item.posterHeaders.orEmpty()
-                    val original = item.posterUrl
-                    val poster =
-                        if (
-                            provider.reuseConfirmedPosters &&
-                                original != null &&
-                                PosterRequests.confirmed(original, headers)
-                        ) {
-                            original
-                        } else {
-                            resolvePoster(provider, item.url, original, headers, home)
-                        }
-                    val ready =
-                        if (poster == null || poster == item.posterUrl) item
-                        else {
-                            Metadata.rememberPoster(item.url, poster)
-                            item.copy(
-                                posterUrl = poster,
-                                posterHeaders = resolvedPosterHeaders(poster, item.url, headers),
-                            )
-                        }
-                    if (index < PRIORITY_CARDS) ImagePrefetch.warm(listOf(ready), priority = true)
-                    ready
-                }
-            }
-            .awaitAll()
-    }
+    private val covers = ProviderPosters(source, providerId, detailPrefetch)
 
     private data class Review(
         val allowed: Boolean,
@@ -889,7 +677,7 @@ open class ReliableProvider(
                     if (source is NoodlePosterSource)
                         newHomePageResponse(
                             response.items.map {
-                                it.copy(list = it.list.map(::cachedSearchPoster))
+                                it.copy(list = it.list.map(covers::cachedSearchPoster))
                             },
                             response.hasNext,
                         )
@@ -939,27 +727,7 @@ open class ReliableProvider(
                     async {
                         val visible = cards(row.list, expandTitles = false, warmPosters = false)
                         val checked = if (requiresListingReview) reviewHomeRow(visible) else visible
-                        val leading = checked.take(PRIORITY_CARDS)
-                        val featured =
-                            if (providerId == "Strip2") {
-                                SearchPosters.prepare(
-                                    leading.map(::cachedSearchPoster),
-                                    System.nanoTime() + COVER_NS,
-                                    ::repairSearchPoster,
-                                    ::queuePoster,
-                                    preserveOrder = true,
-                                )
-                            } else {
-                                ImagePrefetch.warm(leading, priority = true)
-                                if (source is PosterSource) {
-                                    leading
-                                        .filterIsInstance<MovieSearchResponse>()
-                                        .filter { it.posterUrl.isNullOrBlank() }
-                                        .forEach(::queuePoster)
-                                }
-                                leading
-                            }
-                        row.copy(list = featured + checked.drop(leading.size))
+                        row.copy(list = covers.featured(checked, home = true))
                     }
                 }
                 .awaitAll()
@@ -1000,7 +768,7 @@ open class ReliableProvider(
                             if (fastHome) {
                                 val catalogue =
                                     row.list.filter(::visibleCard).map { normalizeCard(it) }
-                                val ready = fastHomeCards(catalogue)
+                                val ready = covers.fastHomeCards(catalogue)
                                 ImagePrefetch.warm(ready, priority = true)
                                 return@async row.copy(list = ready)
                             }
@@ -1039,7 +807,7 @@ open class ReliableProvider(
                             ImagePrefetch.warm(checked, priority = true)
                             row.copy(
                                 list =
-                                    withResolvedPosters(
+                                    covers.withResolvedPosters(
                                         checked,
                                         home = true,
                                         missingOnly = fastReview,
@@ -1675,7 +1443,7 @@ open class ReliableProvider(
             items: List<SearchResponse>,
             cachedSize: Int? = null,
         ): List<SearchResponse> {
-            val fresh = items.map(::cachedSearchPoster)
+            val fresh = items.map(covers::cachedSearchPoster)
             val cached = cachedSize != null
             val budget =
                 when {
@@ -1685,15 +1453,15 @@ open class ReliableProvider(
                 }
             val deadline = if (cached || budget != null) timing.listing else timing.coverDeadline()
             return when {
-                preferRussianSearch -> prepareNoodleSearchPosters(fresh)
+                preferRussianSearch -> covers.prepareNoodleSearchPosters(fresh)
                 !timing.firstPage || cachedSize == fresh.size && confirmedPosters(fresh) ->
                     fresh.also { ImagePrefetch.warm(it, priority = true) }
                 else ->
                     SearchPosters.prepare(
                         fresh,
                         deadline,
-                        ::repairSearchPoster,
-                        ::queueHomePoster,
+                        covers::repairSearchPoster,
+                        covers::queueHomePoster,
                         budget,
                     )
             }
@@ -1946,7 +1714,7 @@ open class ReliableProvider(
                 ?.takeIf { it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl) }
                 ?.let { poster ->
                     val headers =
-                        resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
+                        covers.resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
                     val ready =
                         if (poster.startsWith("file:"))
                             runCatching { File(URI(poster)).isFile }.getOrDefault(false)
@@ -1957,7 +1725,8 @@ open class ReliableProvider(
                     }
                 }
             fresh.recommendations =
-                recommendationCards(key, card.recommendations.orEmpty()).map(::cachedSearchPoster)
+                recommendationCards(key, card.recommendations.orEmpty())
+                    .map(covers::cachedSearchPoster)
         }
     }
 
@@ -2059,14 +1828,43 @@ open class ReliableProvider(
         return distinctListings(eligible).take(limit)
     }
 
+    private suspend fun recommendations(
+        key: CardKey,
+        initialRecommendations: List<SearchResponse>,
+    ): List<SearchResponse> {
+        val candidates =
+            recommendationCards(
+                key,
+                cards(initialRecommendations, expandTitles = false, warmPosters = false),
+                limit = RECOMMENDATION_LIMIT * 3,
+                verifiedOnly = false,
+            )
+        val checked =
+            if (!key.filtered) candidates
+            else {
+                val budget =
+                    when (providerId) {
+                        "Strip2" -> STRIP_DETAIL_MS
+                        "Ebalka" -> EBALKA_DETAIL_MS
+                        "NoodleMagazine" -> NOODLE_DETAIL_MS
+                        else -> RECOMMENDATION_REVIEW_MS
+                    }
+                val deadline = System.nanoTime() + budget * NS_PER_MS
+                withContext(Network.CacheDetail) {
+                    Network.catalogue {
+                        reviewedCards(candidates, deadline, returnAfter = RECOMMENDATION_LIMIT)
+                    }
+                }
+            }
+
+        return covers.featured(recommendationCards(key, checked), home = false)
+    }
+
     private suspend fun loadCard(key: CardKey, background: Boolean): LoadResponse = coroutineScope {
         val url = key.url
         val saved = savedReview(url, DETAIL_MAX_AGE_NANOS)?.detail as? MovieLoadResponse
         val result =
-            saved?.copy(
-                trailers = saved.trailers.toMutableList(),
-                syncData = saved.syncData.toMutableMap(),
-            )
+            saved?.let(::snapshot)
                 ?: withContext(
                     if (background) Network.CacheDetail
                     else Network.OpeningDetail + Network.CacheDetail
@@ -2091,107 +1889,9 @@ open class ReliableProvider(
         if (!stripStablePoster(result.posterUrl))
             result.posterUrl = Metadata.choosePoster(url, result.posterUrl)
         val initialRecommendations = result.recommendations.orEmpty()
-        val recommendations = async {
-            val candidates =
-                recommendationCards(
-                    key,
-                    cards(initialRecommendations, expandTitles = false, warmPosters = false),
-                    limit = RECOMMENDATION_LIMIT * 3,
-                    verifiedOnly = false,
-                )
-            val checked =
-                if (!key.filtered) candidates
-                else {
-                    val budget =
-                        when (providerId) {
-                            "Strip2" -> STRIP_DETAIL_MS
-                            "Ebalka" -> EBALKA_DETAIL_MS
-                            "NoodleMagazine" -> NOODLE_DETAIL_MS
-                            else -> RECOMMENDATION_REVIEW_MS
-                        }
-                    val deadline = System.nanoTime() + budget * NS_PER_MS
-                    withContext(Network.CacheDetail) {
-                        Network.catalogue {
-                            reviewedCards(candidates, deadline, returnAfter = RECOMMENDATION_LIMIT)
-                        }
-                    }
-                }
-            val available = recommendationCards(key, checked).map(::cachedSearchPoster)
-            if (providerId == "Strip2") {
-                SearchPosters.prepare(
-                    available,
-                    System.nanoTime() + DETAIL_MARGIN_NS,
-                    ::repairSearchPoster,
-                    ::queuePoster,
-                    preserveOrder = true,
-                )
-            } else {
-                if (source is PosterSource)
-                    available
-                        .filterIsInstance<MovieSearchResponse>()
-                        .filter { it.posterUrl.isNullOrBlank() }
-                        .take(POSTER_SAMPLE)
-                        .forEach(::queuePoster)
-                available
-            }
-        }
-        if (result is MovieLoadResponse) {
-            val provider = source as? PosterSource
-            val noodle = provider as? NoodlePosterSource
-            val fromHome = noodle?.isRecentHomeCard(url) == true
-            val existing =
-                if (fromHome) noodle?.listingPoster(result.posterUrl) ?: result.posterUrl
-                else result.posterUrl
-            val headers = Network.imageHeaders(existing, url) + result.posterHeaders.orEmpty()
-            val local =
-                noodle?.cachedCover(url) ?: if (fromHome) noodle?.cachedHomeThumbnail(url) else null
-            val ready =
-                existing != null &&
-                    (PosterRequests.confirmed(existing, headers) ||
-                        existing.startsWith("file:") &&
-                            runCatching { File(URI(existing)).isFile }.getOrDefault(false))
-            val needsReplacement =
-                existing.isNullOrBlank() || PosterRequests.knownUnavailable(existing, headers)
-            val keepNoodlePoster = providerId == "NoodleMagazine" && !needsReplacement
-            val poster =
-                local
-                    ?: if (
-                        provider == null ||
-                            keepNoodlePoster ||
-                            ready && provider !is NoodlePosterSource
-                    )
-                        existing
-                    else {
-                        if (!needsReplacement && missingTags == null)
-                            ImagePrefetch.warm(existing, headers)
-                        val budget =
-                            when {
-                                providerId == "Strip2" -> STRIP_POSTER_MS
-                                fromHome -> HOME_POSTER_MS
-                                noodle != null && !background -> NOODLE_POSTER_MS
-                                needsReplacement -> REPLACEMENT_MS
-                                else -> EXISTING_POSTER_REPAIR_MS
-                            }
-                        resolvePoster(provider, url, existing, headers, timeoutMs = budget)
-                            ?.takeUnless { PosterRequests.knownUnavailable(it, headers) }
-                            ?: existing.also {
-                                queuePoster(
-                                    newMovieSearchResponse(result.name, url, TvType.NSFW) {
-                                        posterUrl = existing
-                                        posterHeaders = headers
-                                    }
-                                )
-                            }
-                    }
-            result.posterHeaders =
-                if (poster != null && poster != result.posterUrl) {
-                    Metadata.rememberPoster(url, poster)
-                    result.posterUrl = poster
-                    resolvedPosterHeaders(poster, url, headers)
-                } else headers
-            if (missingTags == null)
-                ImagePrefetch.warm(result.posterUrl, result.posterHeaders.orEmpty())
-        }
+        val recommendations = async { recommendations(key, initialRecommendations) }
+        if (result is MovieLoadResponse)
+            covers.detail(result, url, background, warm = missingTags == null)
         val tags = missingTags?.await() ?: result.tags.orEmpty()
         if (missingTags != null) {
             if (!accepts(result.name, tags + listedTags, result.plot))
