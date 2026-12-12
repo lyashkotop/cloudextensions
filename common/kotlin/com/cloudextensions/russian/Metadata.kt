@@ -68,8 +68,9 @@ object Metadata {
             !unavailableTitle.matches(clean(value)) &&
             !genericDetailTitle.matches(clean(value))
 
-    private val posters = Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
-    private val posterTimes = Collections.synchronizedMap(BoundedMap<String, Long>(RECORD_LIMIT))
+    private data class CachedPoster(val url: String, val savedAtNanos: Long)
+
+    private val posters = Collections.synchronizedMap(BoundedMap<String, CachedPoster>(RECORD_LIMIT))
     private val durations = Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
     private val streakListingKeys =
         Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
@@ -272,10 +273,7 @@ object Metadata {
                     for ((language, title) in aliases) target.putIfAbsent(language, title)
                 }
             }
-        posters[a]?.let {
-            posters[b] = it
-            posterTimes[a]?.let { stamp -> posterTimes[b] = stamp }
-        }
+        synchronized(posters) { posters[a]?.let { posters[b] = it } }
         durations[a]?.let { durations[b] = it }
     }
 
@@ -294,25 +292,21 @@ object Metadata {
             }
 
     fun rememberPoster(url: String, raw: String?): String? {
-        val valid = imageUrl(url, raw)
-        if (valid != null) {
-            posters[videoKey(url)] = valid
-            posterTimes[videoKey(url)] = System.nanoTime()
-        }
-        return valid ?: posters[videoKey(url)]
+        val key = videoKey(url)
+        val valid = imageUrl(url, raw) ?: return posters[key]?.url
+        posters[key] = CachedPoster(valid, System.nanoTime())
+        return valid
     }
 
     fun savedPoster(url: String): String? =
-        posters[videoKey(url)]?.takeIf {
-            System.nanoTime() - (posterTimes[videoKey(url)] ?: 0L) < POSTER_TTL_NS
-        }
+        posters[videoKey(url)]?.takeIf { System.nanoTime() - it.savedAtNanos < POSTER_TTL_NS }?.url
 
     fun choosePoster(url: String, vararg candidates: String?): String? =
         savedPoster(url)
             ?: candidates
                 .firstNotNullOfOrNull { imageUrl(url, it) }
                 ?.also { rememberPoster(url, it) }
-            ?: posters[videoKey(url)]
+            ?: posters[videoKey(url)]?.url
 
     fun clean(value: String?) =
         value.orEmpty().replace('\u00a0', ' ').replace(whitespace, " ").trim()
