@@ -127,57 +127,96 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 Network.cataloguePage(alternate, "https://$englishHost/").takeIf { isSearchReply(it, alternate) }
             }
         }
+        val catalogue = async {
+            delay(1_200)
+            searchPublicCatalogue(request, url, host)
+        }
         val preferred = if (url.host == englishHost) english else russian
         val fallback = if (url.host == englishHost) russian else english
         val first = preferred.await()
         if (first != null && hasSearchCards(first)) {
             fallback.cancel()
+            catalogue.cancel()
             return@coroutineScope first
         }
         val second = fallback.await()
-        second?.takeIf(::hasSearchCards) ?: first ?: second
-            ?: searchPublicCatalogue(request, url, host)
-            ?: throw ErrorLoadingException("Ebalka: зеркала не вернули страницу поиска.")
+        val reply = second?.takeIf(::hasSearchCards) ?: first ?: second
+        if (reply != null) {
+            catalogue.cancel()
+            return@coroutineScope reply
+        }
+        catalogue.await() ?: throw ErrorLoadingException("Ebalka: зеркала не вернули страницу поиска.")
+    }
+
+    private val word = Regex("""[\p{L}\p{N}]+""")
+    private val ending = Regex("""(?:ая|ую|ые|ой|ых|ым|ого|ами|ями|ах|ям|ам|а|ы|у|е|и)$""")
+
+    private fun terms(text: String): Set<String> =
+        word.findAll(text.lowercase().replace('ё', 'е')).map { match ->
+            val token = match.value
+            val stem = token.replace(ending, "")
+            if (stem.length >= 4) stem else token
+        }.toSet()
+
+    private suspend fun catalogueDocument(url: HttpUrl): Document? = RequestLimits.optional(3_000) {
+        val request = PageRequest(url.toString(), headers = mapOf("Accept-Language" to Network.RUSSIAN_LANGUAGE))
+        Network.cataloguePage(request, "https://${url.host}/").takeIf {
+            it.baseUri().toHttpUrlOrNull() == url
+        }
     }
 
     private suspend fun searchPublicCatalogue(request: PageRequest, url: HttpUrl, host: String): Document? {
-        // A public listing can provide literal title matches when the site's search endpoint is unavailable.
-        // Its own page links are catalogue cursors and cannot be returned as search pagination.
-        if (url.queryParameterNames != setOf("q")) return null
-        val term = url.queryParameter("q") ?: return null
-        val latest = url.newBuilder().host(host).encodedPath(LATEST_PATH).query(null).build()
-        val document = RequestLimits.optional(3_600) {
-            cataloguePage(request.copy(url = latest.toString()), latest)
-        } ?: return null
-        val actual = document.baseUri().toHttpUrlOrNull() ?: return null
-        val routes = document.select("a.pagination__item[href]").mapNotNull { link ->
-            link.absUrl("href").toHttpUrlOrNull()?.takeIf { address ->
-                address.host == actual.host && address.query == null &&
-                    address.pathSegments.firstOrNull() == "latest-videos" &&
-                    (address.pathSegments.getOrNull(1)?.toIntOrNull() ?: 0) in 2..CATALOGUE_SEARCH_PAGES
-            }
-        }.distinct().sortedBy { it.pathSegments[1].toInt() }
+        if (url.queryParameterNames != setOf("q") || request.data != null) return null
+        val query = terms(url.queryParameter("q") ?: return null)
+        if (query.isEmpty()) return null
+        val root = url.newBuilder().host(host).encodedPath("/").query(null).build()
         val pages = coroutineScope {
-            routes.map { address ->
-                async {
-                    RequestLimits.optional(2_200) {
-                        Network.cataloguePage(request.copy(url = address.toString()), actual.toString())
-                            .takeIf { it.baseUri().toHttpUrlOrNull() == address && it.selectFirst(spec.cards) != null }
+            val tags = async { catalogueDocument(root.newBuilder().encodedPath("/tags/").build()) }
+            val latest = async { catalogueDocument(root.newBuilder().encodedPath(LATEST_PATH).build()) }
+            val directory = tags.await()
+            val topics = directory?.select("a.tag_list[href], a.card__wrap[href^=/categories/]").orEmpty()
+                .filter { link ->
+                    val label = link.attr("title").ifBlank { link.ownText() }
+                    terms(label).containsAll(query)
+                }.mapNotNull { link ->
+                    root.resolve(link.attr("href"))?.takeIf { address ->
+                        address.host == host && address.isHttps && address.query == null &&
+                            address.pathSegments.first() in setOf("tags", "categories")
                     }
+                }.distinct().take(3)
+            val first = latest.await()
+            val next = first?.select("a.pagination__item[href]").orEmpty().mapNotNull { link ->
+                root.resolve(link.attr("href"))?.takeIf { address ->
+                    address.host == host && address.isHttps && address.query == null &&
+                        address.pathSegments.first() == "latest-videos" &&
+                        (address.pathSegments.getOrNull(1)?.toIntOrNull() ?: 0) in 2..CATALOGUE_SEARCH_PAGES
                 }
-            }.awaitAll().filterNotNull()
+            }.distinct()
+            val otherListings = listOf("/most-popular/", "/top-rated/", "/tags/podborka-narezka-video/")
+            val routes = (topics + next + otherListings.mapNotNull { root.resolve(it) }).distinct()
+            listOfNotNull(first) + routes.map { async { catalogueDocument(it) } }.awaitAll().filterNotNull()
         }
-        val matches = (listOf(document) + pages).mapNotNull {
-            SearchListingEvidence.literalCatalogueResult(it, spec, url.toString(), term)
+        // Keep only matching video titles. A partial catalogue has no search pagination.
+        val result = Document.createShell(url.newBuilder().host(host).build().toString())
+        val grid = result.body().appendElement("div").attr("id", spec.searchContainer.removePrefix("#"))
+        val seen = mutableSetOf<String>()
+        var hasListing = false
+        for (page in pages) {
+            for (card in page.select(spec.cards)) {
+                val link = card.selectFirst(spec.link)?.absUrl("href")?.toHttpUrlOrNull() ?: continue
+                val id = videoId(link) ?: continue
+                if (link.host != host) continue
+                hasListing = true
+                val title = card.selectFirst(spec.titleSelector)?.text() ?: continue
+                if (!terms(title).containsAll(query) || !seen.add(id)) continue
+                grid.appendChild(card.clone())
+            }
         }
-        val result = matches.firstOrNull() ?: return null
-        val grid = result.selectFirst(spec.searchContainer) ?: return null
-        for (page in matches.drop(1)) page.select(spec.cards).forEach(grid::appendChild)
-        return result
+        return result.takeIf { hasListing }
     }
 
     private suspend fun cataloguePage(request: PageRequest, target: HttpUrl): Document = coroutineScope {
-        val russian = async { RequestLimits.optional(3500) { russianPage(request, target, requireCards = true) } }
+        val russian = async { RequestLimits.optional(4_200) { russianPage(request, target, requireCards = true) } }
         val frontPage = if (target.encodedPath == LATEST_PATH && target.query == null) {
             async {
                 delay(700)
@@ -185,9 +224,9 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             }
         } else null
         val fallback = async {
-            delay(200)
+            delay(1_300)
             val english = target.newBuilder().host(englishHost).build()
-            RequestLimits.optional(3500) {
+            RequestLimits.optional(2_800) {
                 val document = Network.cataloguePage(request.copy(url = english.toString()), "https://$englishHost/")
                 val actual = document.baseUri().toHttpUrlOrNull()
                 document.takeIf {
@@ -267,7 +306,11 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             url = address.toString(),
             headers = request.headers + ("Accept-Language" to Network.RUSSIAN_LANGUAGE),
         )
-        val timeout = if (host == DEFAULT_RUSSIAN_HOST && videoId(url) != null) 7_500L else 2_800L
+        val timeout = when {
+            host != DEFAULT_RUSSIAN_HOST -> 2_800L
+            videoId(url) != null -> 7_500L
+            else -> 4_000L
+        }
         return RequestLimits.optional(timeout) { Network.page(localized, "https://$host/") }
     }
 
@@ -298,7 +341,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             launch {
                 if (index > 0) {
                     val headStart = if (video != null && host != DEFAULT_RUSSIAN_HOST) 300L else 0L
-                    val catalogueHeadStart = if (requireCards || requireLatest) 475L else 0L
+                    val catalogueHeadStart = if (requireCards || requireLatest) 1_600L else 0L
                     delay(index * 125L + headStart + catalogueHeadStart)
                 }
                 replies.send(requestMirror(request, url, host))
