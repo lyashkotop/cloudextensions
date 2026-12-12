@@ -80,9 +80,9 @@
     "fileHash": "sha256-84da1fa3c275b9f6d1a786468b41523c00feed4a30cfc183e5bdbac41b75cb9a"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/458/NoodleMagazine.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/459/NoodleMagazine.cs3",
     "status": 1,
-    "version": 458,
+    "version": 459,
     "apiVersion": 1,
     "name": "1 · RU · 🇷🇺 Noodle Magazine",
     "internalName": "NoodleMagazine",
@@ -96,8 +96,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/NoodleMagazine.png",
-    "fileSize": 352691,
-    "fileHash": "sha256-0421d262f267396abf46c089dd0e5fd7473eb8655cb0ff7b3ad358bc89e1e880"
+    "fileSize": 352849,
+    "fileHash": "sha256-d86f898f1d30a136d52498af5d8ecca19425d66859ab3a7cd9a63e15573cb59c"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/458/Perdol.cs3",
@@ -200,9 +200,9 @@
     "fileHash": "sha256-31e0b287eed3d0419d0b70d608a72a919277b6811259031b835c0df172092d46"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/458/Strip2.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/459/Strip2.cs3",
     "status": 1,
-    "version": 458,
+    "version": 459,
     "apiVersion": 1,
     "name": "1 · RU · Strip2",
     "internalName": "Strip2",
@@ -216,8 +216,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/Strip2.jpg",
-    "fileSize": 317817,
-    "fileHash": "sha256-e8c3187d8c3e3aa30b8f09c575fcc5a832f63bf6581e144ce837c7855a0013f6"
+    "fileSize": 318236,
+    "fileHash": "sha256-c0db2f5fcbe6522bc0ecdd06644465d42014343395f35c7aed1337aa2ced3d33"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/458/Vpoisk.cs3",
