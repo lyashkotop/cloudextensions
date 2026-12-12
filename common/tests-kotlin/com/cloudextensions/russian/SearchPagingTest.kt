@@ -693,6 +693,42 @@ internal fun testHomeCategoriesAndFirstPage() = runBlocking {
         check(ReliableProvider(source, preserved).mainPage == source.mainPage)
     }
 
+    val opening =
+        ReliableProvider(
+            object : MainAPI(), SearchPolicy {
+                override var mainUrl = "https://opening.example"
+                override val translateQueries = false
+
+                override suspend fun getMainPage(page: Int, request: MainPageRequest) =
+                    newHomePageResponse(
+                        request.name,
+                        listOf("blocked", "valid").map {
+                            newMovieSearchResponse("Sample $it", "$mainUrl/$it", TvType.NSFW)
+                        },
+                        false,
+                    )
+
+                override suspend fun load(url: String) =
+                    newMovieLoadResponse(
+                        "Sample ${url.substringAfterLast('/')}",
+                        url,
+                        TvType.NSFW,
+                        url,
+                    ) {
+                        if (url.endsWith("/blocked")) tags = listOf("asmr")
+                    }
+
+                override suspend fun search(query: String, page: Int) =
+                    newSearchResponseList(emptyList(), false)
+            },
+            "Ebalka",
+        )
+    val openingItems =
+        opening.getMainPage(1, MainPageRequest("Latest", "/", false))!!.items.single().list
+    check(openingItems.single().url.endsWith("/valid"))
+    check(opening.search("valid", 1).items.single().url == openingItems.single().url)
+    check(opening.search("unknownword", 1).items.isEmpty())
+
     val api = ReliableProvider(source, "SickJunk")
     check(api.mainPage.count { it.data.startsWith("/category/") } >= MIN_CATEGORIES)
     val first = api.mainPage.first()

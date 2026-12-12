@@ -43,6 +43,30 @@ internal class ProviderHome(
     private val recentHome =
         java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(HOME_CACHE_SIZE))
 
+    // These sites search a partial catalogue when their native form fails. Include
+    // exact title matches from other recently opened sections of this same site.
+    fun matchingTitles(terms: List<String>): List<SearchResponse> {
+        val filtered = ContentPolicy.enabledFor(providerId)
+        val now = System.nanoTime()
+        val rows =
+            synchronized(recentHome) {
+                recentHome.entries
+                    .filter { (key, saved) ->
+                        key.origin == source.mainUrl &&
+                            key.filtered == filtered &&
+                            now - saved.storedAt < HOME_RECOVERY_AGE_NANOS
+                    }
+                    .flatMap { it.value.response.items }
+            }
+        val items = rows.flatMap { it.list }.distinctBy { it.url }
+        return terms
+            .distinct()
+            .flatMap { term ->
+                items.filter { SearchListingEvidence.matchesTitle(it.name, term) && visible(it) }
+            }
+            .distinctBy { it.url }
+    }
+
     private fun cachedRows(cached: CachedHome?, maxAge: Long): HomePageResponse? {
         if (cached == null || System.nanoTime() - cached.storedAt >= maxAge) return null
         val response = cached.response

@@ -60,6 +60,7 @@ fun main(args: Array<String>) {
         if (mode == "home") homeRequests.add(path to page)
         val body =
             when {
+                mode == "home" && path.startsWith("/video/") -> ""
                 path.startsWith("/video/") -> {
                     val id = path.substringAfterLast('/').toInt()
                     val tags =
@@ -124,6 +125,7 @@ fun main(args: Array<String>) {
         call.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
         val code =
             when {
+                mode == "home" && path.startsWith("/video/") -> 403
                 mode == "home" && path == "/videos/trending" -> 403
                 path == "/video/92" -> 503
                 else -> 200
@@ -179,6 +181,17 @@ fun main(args: Array<String>) {
                     val trending = section("/videos/trending")
                     val archived = api.getMainPage(1, trending)!!
                     check(archived.hasNext && archived.items.single().list.size == 24)
+                    val saved = archived.items.single().list.first()
+                    val detail = checkNotNull(api.load(saved.url))
+                    check(detail.name == saved.name)
+                    val related = detail.recommendations.orEmpty().map { it.url }
+                    check(
+                        related.isNotEmpty() &&
+                            saved.url !in related &&
+                            related == related.distinct()
+                    )
+                    check(raw.savedVideo(live.url) == null)
+                    check(raw.savedVideo(saved.url.replace("127.0.0.1", "example.test")) == null)
                     val continuation = api.getMainPage(2, trending)!!.items.single().list
                     check(continuation.isNotEmpty() && (trending.data to 2) !in homeRequests)
                     check(

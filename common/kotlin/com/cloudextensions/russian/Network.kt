@@ -397,6 +397,10 @@ object Network {
         }
     }
 
+    internal fun accessDenied(error: Exception): Boolean =
+        (error as? HttpFailure)?.code == HttpStatus.FORBIDDEN ||
+            (error is ErrorLoadingException && error.message == bdsmPornAccessError().message)
+
     private fun bdsmPornAccessError() =
         ErrorLoadingException("BDSM-Porn.cc: Cloudflare не подтвердил сеанс CloudStream (HTTP 403)")
 

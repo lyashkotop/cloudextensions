@@ -599,6 +599,19 @@ open class ReliableProvider(
 
     private val home = ProviderHome(source, providerId, randomHome, covers, ::visibleCard)
 
+    private suspend fun reviewOpeningCards(items: List<SearchResponse>): List<SearchResponse> {
+        val first = items.take(HOME_BATCH)
+        val deadline = System.nanoTime() + EBALKA_DETAIL_MS * NS_PER_MS
+        val verified =
+            withContext(Network.CacheDetail) {
+                Network.catalogue { reviewedCards(first, deadline, home = true) }
+            }
+        val approved = verified.mapTo(hashSetOf(), ::searchKey)
+        // Timeouts are inconclusive. Keep unverified entries behind confirmed cards,
+        // while a rejected detail stays hidden even when it was the first result.
+        return verified + items.filter { searchKey(it) !in approved && visibleCard(it) }
+    }
+
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> =
         withContext(Network.CacheDetail) {
             if (providerId in setOf("RoughXXXTube", "TubeBDSM", "TubeSafari", "Perdol")) {
@@ -679,7 +692,13 @@ open class ReliableProvider(
             if (quickHomepage)
                 return@required home.browse(page, request) { items ->
                     val visible = cards(items, expandTitles = false, warmPosters = false)
-                    val checked = if (requiresListingReview) reviewHomeRow(visible) else visible
+                    val checked =
+                        when {
+                            requiresListingReview -> reviewHomeRow(visible)
+                            providerId == "Ebalka" && contentFilterEnabled && page == 1 ->
+                                reviewOpeningCards(visible)
+                            else -> visible
+                        }
                     rememberListing(checked)
                     checked
                 }
@@ -960,6 +979,15 @@ open class ReliableProvider(
                         redirected,
                     )
             }
+        }
+        if (
+            page == 1 &&
+                providerId in setOf("Ebalka", "PornoRussia") &&
+                search.getOrNull()?.items.isNullOrEmpty() &&
+                feeds.none { it.items.isNotEmpty() }
+        ) {
+            val local = home.matchingTitles(listOfNotNull(query, translated) + forms)
+            if (local.isNotEmpty()) return@coroutineScope newSearchResponseList(local, false)
         }
         mergeSearchResults(search, feeds, history)
     }
@@ -1610,8 +1638,13 @@ open class ReliableProvider(
                     return@required it
                 }
                 val prefetch = preparing[key]
-                if (prefetch == null) cachedCard(key) ?: loadCard(key, background = false)
-                else openWhilePreparing(key, prefetch)
+                try {
+                    if (prefetch == null) cachedCard(key) ?: loadCard(key, background = false)
+                    else openWhilePreparing(key, prefetch)
+                } catch (error: Exception) {
+                    if (source !is OfflineCatalogue || !Network.accessDenied(error)) throw error
+                    source.savedVideo(url) ?: throw error
+                }
             } catch (e: ErrorLoadingException) {
                 if (excludedDetails.containsMatchIn(e.message.orEmpty())) {
                     reviews[CardKey(videoKey(url), contentFilterEnabled)] =
@@ -1667,8 +1700,11 @@ open class ReliableProvider(
                 limit = RECOMMENDATION_LIMIT * 3,
                 verifiedOnly = false,
             )
+        // A completed search can already have enough fully reviewed peers. Do not
+        // queue another page of detail requests while the user opens that result.
+        val ready = recommendationCards(key, candidates)
         val checked =
-            if (!key.filtered) candidates
+            if (!key.filtered || ready.size == RECOMMENDATION_LIMIT) ready
             else {
                 val budget =
                     when (providerId) {

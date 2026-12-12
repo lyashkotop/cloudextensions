@@ -43,6 +43,8 @@ interface SearchMetadataSource {
 
 interface OfflineCatalogue {
     fun isOfflineCategory(url: String): Boolean
+
+    suspend fun savedVideo(url: String): com.lagradost.cloudstream3.LoadResponse?
 }
 
 interface DetailTagSource {

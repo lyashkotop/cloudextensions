@@ -6,6 +6,7 @@ import com.cloudextensions.russian.Network
 import com.cloudextensions.russian.OfflineCatalogue
 import com.cloudextensions.russian.PageRequest
 import com.cloudextensions.russian.Playback
+import com.cloudextensions.russian.RECOMMENDATION_LIMIT
 import com.cloudextensions.russian.RequestLimits
 import com.cloudextensions.russian.RussianProvider
 import com.cloudextensions.russian.SearchListingEvidence
@@ -168,6 +169,37 @@ class BdsmPornProvider :
             )
                 null
             else newMovieSearchResponse(title, mainUrl + row.getString(0), TvType.NSFW)
+        }
+    }
+
+    override suspend fun savedVideo(url: String): LoadResponse? {
+        val index =
+            (0 until offlineVideoRecords.length()).firstOrNull {
+                mainUrl + offlineVideoRecords.getJSONArray(it).getString(0) == url
+            } ?: return null
+        val row = offlineVideoRecords.getJSONArray(index)
+        val title = row.getString(1)
+        val labels = row.getJSONArray(2)
+        val tags = (0 until labels.length()).map(labels::getString)
+        if (!ContentPolicy.accepts(title, tags, source = spec.id)) return null
+        val related =
+            offlineListings
+                .keys()
+                .asSequence()
+                .filter { path ->
+                    val ids = offlineListings.getJSONArray(path)
+                    (0 until ids.length()).any { ids.getInt(it) == index }
+                }
+                .flatMap { offlineVideos(it).asSequence() }
+                .filter { it.url != url }
+                .distinctBy { Metadata.catalogueKey(spec.id, it.url) }
+                .take(RECOMMENDATION_LIMIT)
+                .toList()
+        return newMovieLoadResponse(title, url, TvType.NSFW, url) {
+            this.tags = tags
+            plot =
+                "Карточка из сохранённого каталога. Сайт ограничил доступ, воспроизведение не подтверждено."
+            recommendations = related
         }
     }
 
