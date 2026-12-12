@@ -1,12 +1,12 @@
 {
-  "version": 454,
-  "sourceCommit": "61c5cdcaee3da7c3fc7afad2425d87c53f081738",
+  "version": 455,
+  "sourceCommit": "c42c6c58182bc7f99e46d7b6049a13543af07933",
   "packageLayout": "versioned",
   "plugins": 35,
   "rebuilt": [
     "Ebalka"
   ],
-  "dexClasses": 15764,
+  "dexClasses": 15766,
   "entryRegistrationsValidated": 35,
   "kotlinProviders": 35
 }

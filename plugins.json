@@ -40,9 +40,9 @@
     "fileHash": "sha256-8dfee3e44e7f8281ea578edcd8819cfbc4021fbf6a579e7ab6c988fdfcdb605d"
   },
   {
-    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/454/Ebalka.cs3",
+    "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/455/Ebalka.cs3",
     "status": 1,
-    "version": 454,
+    "version": 455,
     "apiVersion": 1,
     "name": "1 · RU · Ebalka",
     "internalName": "Ebalka",
@@ -56,8 +56,8 @@
     ],
     "language": "ru",
     "iconUrl": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/main/assets/icons/Ebalka.png",
-    "fileSize": 326348,
-    "fileHash": "sha256-2dd7a91e090a1e9cecca1f8b0f87662e94548741b7a03f3ea6cb97ad88e8b615"
+    "fileSize": 327765,
+    "fileHash": "sha256-469d8646ab8d16e955bfbb2b1b13b41092d7b4e8b19c54a55e43830894b0f514"
   },
   {
     "url": "https://raw.githubusercontent.com/lyashkotop/cloudextensions/builds/packages/Russian/452/Huyamba.cs3",
