@@ -57,8 +57,9 @@ internal fun testRecommendations() = runBlocking {
         check(card.recommendations.orEmpty().map { it.url } == expected)
     }
 
-    val searchSource =
+    fun searchSource(policy: SparseFirstPage? = null) =
         object : MainAPI(), SearchPolicy {
+            override val sparseFirstPage = policy
             override var lang = "ru"
             override var mainUrl = base
             override val translateQueries = false
@@ -79,8 +80,10 @@ internal fun testRecommendations() = runBlocking {
                     }
                 }
         }
-    val bdsm = ReliableProvider(searchSource, "BdsmPorn")
-    val other = ReliableProvider(searchSource, "Other")
+    val sparse = SparseFirstPage(minimum = 8, retryBudgetMs = 4_400L, relatedReserveMs = 4_000L)
+    val bdsm = ReliableProvider(searchSource(sparse), "BdsmPorn")
+    val regular = searchSource()
+    val other = ReliableProvider(regular, "Other")
     fun ids(items: List<com.lagradost.cloudstream3.SearchResponse>) =
         items.map { it.url.substringAfterLast('/') }
     check(bdsm.search("0", 1).items.isEmpty())
@@ -89,7 +92,7 @@ internal fun testRecommendations() = runBlocking {
     )
     check(ids(other.search("2", 1).items) == listOf("2-match-1", "2-match-2"))
     check(ids(bdsm.search("3", 1).items) == listOf("3-match-1", "3-match-2", "3-match-3"))
-    val withFallback = ReliableProvider(searchSource, "HurtSex")
+    val withFallback = ReliableProvider(regular, "HurtSex")
     withFallback.search("4", 1)
     check(
         ids(withFallback.load("$base/4-match-1").recommendations.orEmpty()) ==

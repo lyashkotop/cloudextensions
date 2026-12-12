@@ -11,6 +11,7 @@ import com.cloudextensions.russian.RussianProvider
 import com.cloudextensions.russian.SearchListingEvidence
 import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
+import com.cloudextensions.russian.SparseFirstPage
 import com.cloudextensions.russian.VideoDetail
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -41,6 +42,7 @@ import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
+private const val FIRST_PAGE_REVIEW_TARGET = 12
 private const val OFFLINE_PAGE_SIZE = 24
 private const val CACHE_TTL_NS = 300_000_000_000L
 private const val SEARCH_REQUEST_MS = 2300L
@@ -89,6 +91,13 @@ class BdsmPornProvider :
         )
     ),
     OfflineCatalogue {
+    override val firstPageReviewTarget = FIRST_PAGE_REVIEW_TARGET
+    override val sparseFirstPage =
+        SparseFirstPage(
+            minimum = SPARSE_SEARCH_TARGET,
+            retryBudgetMs = 4_400L,
+            relatedReserveMs = 4_000L,
+        )
     override val requiresListingReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =

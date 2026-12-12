@@ -46,8 +46,6 @@ import okhttp3.Interceptor
 private const val HOME_LISTING_SLOTS = 5
 private const val TUBE_ROW_SLOTS = 4
 private const val DEFAULT_ROW_SLOTS = 3
-private const val TUBE_SEARCH_MS = 32_000L
-private const val TUBE_LISTING_MS = 30_000L
 private const val POSTER_PADDING_MS = 500L
 private const val TITLE_SLOTS = 4
 private const val REMOVED_CACHE_SIZE = 128
@@ -67,7 +65,6 @@ private const val DEFAULT_REVIEW_SLOTS = 4
 private const val HOME_REVIEW_SLOTS = 12
 private const val CARD_REVIEW_MS = 3500L
 private const val DRAIN_MS = 300L
-private const val TUBE_BATCH = 5
 private const val DEFAULT_BATCH = 6
 private const val HOME_CACHE_SIZE = 16
 private const val HOME_CANDIDATES = 18
@@ -125,10 +122,7 @@ private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
 private const val DETAIL_PREFETCH_HEDGE_MS = 40L
 private const val SEARCH_REVIEW_LIMIT = 7
 private const val SEARCH_PAGE_MINIMUM = 5
-private const val BDSMPORN_FIRST_PAGE_MINIMUM = 8
-private const val BDSMPORN_FIRST_PAGE_REVIEW_TARGET = 12
-private const val BDSMPORN_SPARSE_BUDGET_MS = 4_400L
-private const val BDSMPORN_RELATED_RESERVE_MS = 4_000L
+private const val SEARCH_LOCK_RESERVE_MS = 4_000L
 private const val SPARSE_SEARCH_RECHECK_MS = 5_500L
 private val higherReviewConcurrency =
     setOf(
@@ -245,17 +239,19 @@ open class ReliableProvider(
     override val vpnStatus
         get() = source.vpnStatus
 
+    private val searchPolicy = source as? SearchPolicy
+
     private val titleLanguage
-        get() = (source as? SearchPolicy)?.preferredTitleLanguage.orEmpty()
+        get() = searchPolicy?.preferredTitleLanguage.orEmpty()
 
     private val preferRussianSearch
         get() = providerId == "NoodleMagazine"
 
     override val searchTimeoutMs: Long?
-        get() = if (providerId == "TubeBDSM") TUBE_SEARCH_MS else source.searchTimeoutMs
+        get() = source.searchTimeoutMs
 
     private val searchBudgetMs
-        get() = if (providerId == "TubeBDSM") TUBE_LISTING_MS else LISTING_TIMEOUT_MS
+        get() = searchPolicy?.listingTimeoutMs ?: LISTING_TIMEOUT_MS
 
     private val searchPosterReserveMs
         get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + POSTER_PADDING_MS else 0L
@@ -263,12 +259,12 @@ open class ReliableProvider(
     private val titlePermits = Semaphore(TITLE_SLOTS)
     private val requiresListingReview
         get() =
-            (source as? SearchPolicy)?.requiresListingReview == true ||
+            searchPolicy?.requiresListingReview == true ||
                 (source as? AdaptedProvider)?.requiresListingReview == true
 
     private val requiresSearchReview
         get() =
-            (source as? SearchPolicy)?.requiresSearchReview == true ||
+            searchPolicy?.requiresSearchReview == true ||
                 (source as? AdaptedProvider)?.requiresSearchReview == true
 
     private val aggregateSearch
@@ -817,12 +813,8 @@ open class ReliableProvider(
                         if (reviewRank.isEmpty()) normalized
                         else normalized.sortedBy { reviewRank[searchKey(it)] ?: Int.MAX_VALUE }
                     val target =
-                        when {
-                            !firstPage || providerId == null -> Int.MAX_VALUE
-                            providerId == "BdsmPorn" -> BDSMPORN_FIRST_PAGE_REVIEW_TARGET
-                            providerId == "TubeBDSM" -> TUBE_BATCH
-                            else -> DEFAULT_BATCH
-                        }
+                        if (!firstPage || providerId == null) Int.MAX_VALUE
+                        else searchPolicy?.firstPageReviewTarget ?: DEFAULT_BATCH
                     val accepted =
                         reviewedCards(queue, deadline, early, returnAfter = target)
                             .associateBy(::searchKey)
@@ -1143,7 +1135,7 @@ open class ReliableProvider(
     private val searchHistory = BoundedMap<SearchCacheKey, SearchHistory>(SEARCH_HISTORY_SIZE)
 
     private fun searchKey(card: SearchResponse): String =
-        if (source is NoodlePosterSource && (source as? SearchPolicy)?.translateQueries == true)
+        if (source is NoodlePosterSource && searchPolicy?.translateQueries == true)
             NoodleCatalogue.identity(card.url)
         else Metadata.streakReuploadKey(card.url) ?: Metadata.catalogueKey(providerId, card.url)
 
@@ -1604,6 +1596,23 @@ open class ReliableProvider(
             .orEmpty()
     }
 
+    private suspend fun awaitSimilar(
+        matches: List<SearchResponse>,
+        tasks: Map<String, Deferred<List<SearchResponse>>>,
+        deadline: Long,
+    ): List<SearchResponse> =
+        matches.flatMap { card ->
+            val task = tasks.getValue(searchKey(card))
+            when {
+                task.isCancelled -> emptyList()
+                task.isCompleted -> task.await()
+                else ->
+                    withTimeoutOrNull(remainingMillis(deadline - RELATED_MARGIN_NS)) {
+                        task.await()
+                    }.orEmpty()
+            }
+        }
+
     private fun sparseSearchRecommendations(
         matches: List<SearchResponse>,
         related: List<SearchResponse>,
@@ -1638,7 +1647,7 @@ open class ReliableProvider(
         val current =
             RequestLimits.required(
                 "Поиск",
-                searchBudgetMs + maxOf(BDSMPORN_RELATED_RESERVE_MS, searchPosterReserveMs),
+                searchBudgetMs + maxOf(SEARCH_LOCK_RESERVE_MS, searchPosterReserveMs),
             ) {
                 history.mutex.withLock {
                     if (page <= history.latestPage && history.pages[page] == null) null
@@ -1665,20 +1674,19 @@ open class ReliableProvider(
         page: Int,
         cacheKey: SearchCacheKey,
         history: SearchHistory,
-    ): SearchResponseList =
-        RequestLimits.required(
+    ): SearchResponseList {
+        val firstPage = page == 1
+        val sparsePolicy = if (firstPage) searchPolicy?.sparseFirstPage else null
+        val relatedReserveMs = sparsePolicy?.relatedReserveMs ?: 0L
+        return RequestLimits.required(
             "Поиск",
-            searchBudgetMs +
-                searchPosterReserveMs +
-                if (page == 1 && providerId == "BdsmPorn") BDSMPORN_RELATED_RESERVE_MS else 0L,
+            searchBudgetMs + searchPosterReserveMs + relatedReserveMs,
         ) {
             val started = System.nanoTime()
             val listingDeadline = started + searchBudgetMs * NS_PER_MS
             val firstPageTarget = started + FIRST_PAGE_TARGET_MS * NS_PER_MS
-            val sparseBDSM = page == 1 && providerId == "BdsmPorn"
-            val firstPage = page == 1
-            val relatedDeadline = listingDeadline + BDSMPORN_RELATED_RESERVE_MS * NS_PER_MS
-            val minimum = if (sparseBDSM) BDSMPORN_FIRST_PAGE_MINIMUM else SEARCH_PAGE_MINIMUM
+            val relatedDeadline = listingDeadline + relatedReserveMs * NS_PER_MS
+            val minimum = sparsePolicy?.minimum ?: SEARCH_PAGE_MINIMUM
             val quickFirstPage =
                 page == 1 &&
                     providerId in slowFirstPageSources &&
@@ -1811,12 +1819,12 @@ open class ReliableProvider(
                     val followUp =
                         when {
                             extraDeadline != null -> extraDeadline
-                            sparseBDSM && cards.size in 1 until minimum ->
+                            sparsePolicy != null && cards.size in 1 until minimum ->
                                 sparseDeadline
                                     ?: minOf(
                                             listingDeadline - SPARSE_RESERVE_NS,
                                             System.nanoTime() +
-                                                BDSMPORN_SPARSE_BUDGET_MS * NS_PER_MS,
+                                                sparsePolicy.retryBudgetMs * NS_PER_MS,
                                         )
                                         .also { sparseDeadline = it }
                             firstPage && cards.size < minimum && deadline != null ->
@@ -2021,7 +2029,7 @@ open class ReliableProvider(
                                 )
                             }
                     cards += checked
-                    if (sparseBDSM && cards.size in 1..2) startSimilar(cards)
+                    if (sparsePolicy != null && cards.size in 1..2) startSimilar(cards)
                     else if (similarTasks.isNotEmpty()) similarTasks.values.forEach { it.cancel() }
                     for (card in checked) {
                         val key = searchKey(card)
@@ -2054,7 +2062,7 @@ open class ReliableProvider(
                         if (
                             page != 1 ||
                                 cards.isEmpty() ||
-                                sparseBDSM && cards.size in 1..2 ||
+                                sparsePolicy != null && cards.size in 1..2 ||
                                 pending == null && !canFetch
                         )
                             break
@@ -2084,21 +2092,9 @@ open class ReliableProvider(
                 if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
                 val matches = cards.filter { isListable(it.url) }
                 val related =
-                    if (sparseBDSM && matches.size in 1..2) {
+                    if (sparsePolicy != null && matches.size in 1..2) {
                         startSimilar(matches)
-                        val available =
-                            matches.flatMap { card ->
-                                val task = similarTasks.getValue(searchKey(card))
-                                if (task.isCancelled) emptyList()
-                                else if (task.isCompleted) task.await()
-                                else
-                                    withTimeoutOrNull(
-                                            remainingMillis(relatedDeadline - RELATED_MARGIN_NS)
-                                        ) {
-                                            task.await()
-                                        }
-                                        .orEmpty()
-                            }
+                        val available = awaitSimilar(matches, similarTasks, relatedDeadline)
                         sparseSearchRecommendations(matches, available)
                     } else emptyList()
                 similarTasks.values.forEach { it.cancel() }
@@ -2163,6 +2159,7 @@ open class ReliableProvider(
                 response
             }
         }
+    }
 
     private val cardBatch = Semaphore(1)
 

@@ -35,6 +35,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import org.jsoup.nodes.Document
 
+private const val SEARCH_TIMEOUT_MS = 32_000L
+private const val LISTING_TIMEOUT_MS = 30_000L
+private const val FIRST_PAGE_REVIEW_TARGET = 5
 private const val SEARCH_SEGMENTS = 3
 private const val METADATA_TIMEOUT_MS = 4500L
 private const val CACHE_LOAD_FACTOR = .75f
@@ -64,6 +67,9 @@ class TubeBDSMProvider :
         )
     ) {
     override var lang = "en"
+    override val searchTimeoutMs = SEARCH_TIMEOUT_MS
+    override val listingTimeoutMs = LISTING_TIMEOUT_MS
+    override val firstPageReviewTarget = FIRST_PAGE_REVIEW_TARGET
     override val requiresListingReview = true
 
     override suspend fun searchRequest(term: String): PageRequest =

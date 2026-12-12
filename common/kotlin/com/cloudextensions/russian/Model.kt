@@ -7,7 +7,18 @@ private const val INITIAL_CAPACITY = 16
 private const val LOAD_FACTOR = .75f
 private const val HISTORY_SIZE = 4
 
+data class SparseFirstPage(val minimum: Int, val retryBudgetMs: Long, val relatedReserveMs: Long)
+
 interface SearchPolicy {
+    val listingTimeoutMs: Long?
+        get() = null
+
+    val firstPageReviewTarget: Int?
+        get() = null
+
+    val sparseFirstPage: SparseFirstPage?
+        get() = null
+
     val russianTitlesOnly: Boolean
         get() = false
 
