@@ -247,7 +247,29 @@ private fun testNoodleSearchPosters(poster: File) = runBlocking {
     check(provider.search("4201", 2).items.all { it.posterUrl == image })
 }
 
+private fun testContextTranslation() = runBlocking {
+    check(
+        Translation.searchTranslation("Попалась") { text, lang ->
+            check(text == "она попалась" && lang == "en")
+            "She got caught."
+        } == "caught"
+    )
+    check(
+        Translation.searchTranslation("остались") { text, _ ->
+            if (text == "они остались") null else "stayed"
+        } == "stayed"
+    )
+    check(
+        Translation.searchTranslation("она ушла") { text, _ ->
+            check(text == "она ушла")
+            "She left"
+        } == "She left"
+    )
+    check(Translation.searchTranslation("попалась") { _, _ -> "Now you are hooked!" } == null)
+}
+
 internal fun testSearchPaging() {
+    testContextTranslation()
     testLiteralCatalogueFallback()
     val poster = File.createTempFile("search-poster", ".png")
     try {
@@ -680,6 +702,9 @@ internal fun testHomeCategoriesAndFirstPage() = runBlocking {
     check(api.getMainPage(1, request) == result)
     check(result.hasNext && calls == listOf(request.data to 1))
     check(api.getMainPage(1, MainPageRequest("Latest", "/", true))!!.items.isEmpty())
+    check(calls.count { it.first == "/" } == 2)
+    val peers = api.load(result.items.single().list.first().url).recommendations.orEmpty()
+    check(peers.map { it.url } == listOf(result.items.single().list.last().url))
     val continuation = api.getMainPage(2, request)!!
     check(!continuation.hasNext && continuation.items.single().list.all { "/2/" in it.url })
 }

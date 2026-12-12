@@ -32,7 +32,12 @@ object KvsUrls {
         }
 
         val schemeEnd = raw.indexOf("://")
-        val hostEnd = if (schemeEnd < 0) -1 else raw.indexOf('/', schemeEnd + SCHEME_SEPARATOR_SIZE)
+        val hostEnd =
+            when {
+                raw.startsWith("/get_file/") -> 0
+                schemeEnd >= 0 -> raw.indexOf('/', schemeEnd + SCHEME_SEPARATOR_SIZE)
+                else -> -1
+            }
         if (hostEnd < 0) return null
 
         val rest = raw.substring(hostEnd)

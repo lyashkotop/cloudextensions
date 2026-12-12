@@ -663,6 +663,7 @@ open class ReliableProvider(
                     else -> reviewedCards(visible, reviewDeadline)
                 }
             } else visible
+        rememberListing(checked)
         prefetchCards(checked)
         ImagePrefetch.warm(checked, priority = true)
 
@@ -678,7 +679,9 @@ open class ReliableProvider(
             if (quickHomepage)
                 return@required home.browse(page, request) { items ->
                     val visible = cards(items, expandTitles = false, warmPosters = false)
-                    if (requiresListingReview) reviewHomeRow(visible) else visible
+                    val checked = if (requiresListingReview) reviewHomeRow(visible) else visible
+                    rememberListing(checked)
+                    checked
                 }
             val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * NS_PER_MS
             val result =
@@ -692,6 +695,7 @@ open class ReliableProvider(
                                 val catalogue =
                                     row.list.filter(::visibleCard).map { normalizeCard(it) }
                                 val ready = covers.fastHomeCards(catalogue)
+                                rememberListing(ready)
                                 ImagePrefetch.warm(ready, priority = true)
                                 return@async row.copy(list = ready)
                             }
@@ -702,8 +706,7 @@ open class ReliableProvider(
             }
             val listed = rows.flatMap { it.list }
             ImagePrefetch.warm(listed.drop(PRIORITY_CARDS))
-            val visibleRows =
-                if (providerId == "TubeSafari") rows.filter { it.list.isNotEmpty() } else rows
+            val visibleRows = rows.filter { it.list.isNotEmpty() }
             prefetchCards(listed)
             newHomePageResponse(visibleRows, result.hasNext)
         }
@@ -1222,6 +1225,7 @@ open class ReliableProvider(
             if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
             val matches = cards.filter { isListable(it.url) }
             val related = checks.related(matches)
+            rememberListing(matches, filtered)
             if (!preferRussianSearch) prefetchCards(matches)
             val prepared = posters(distinctListings(cards))
             checks.firstPhotos?.cancel()
@@ -1229,12 +1233,6 @@ open class ReliableProvider(
             ImagePrefetch.warm(related)
             val visible = distinctListings((prepared + related).filter { isListable(it.url) })
             val response = newSearchResponseList(visible, cursor.hasNext)
-            if (providerId in recommendFromSearch && prepared.size > 1) {
-                synchronized(searchRecommendations) {
-                    for (card in prepared) searchRecommendations[CardKey(card.url, filtered)] =
-                        prepared
-                }
-            }
             val sameFilter = filtered == contentFilterEnabled
             history.save(page, cursor.saved(response), sameFilter, ::listingKeys)
             return response
@@ -1244,6 +1242,7 @@ open class ReliableProvider(
             val items = saved.response.items
             val fresh = distinctListings(items.filter(::visibleCard))
             val visible = posters(fresh, items.size)
+            rememberListing(visible)
             prefetchCards(visible)
             val response = newSearchResponseList(visible, saved.response.hasNext)
             if (preferRussianSearch) history.pages[page] = saved.copy(response = response)
@@ -1497,7 +1496,7 @@ open class ReliableProvider(
 
     private val opened =
         java.util.Collections.synchronizedMap(BoundedMap<CardKey, OpenedCard>(OPEN_CARD_LIMIT))
-    private val searchRecommendations =
+    private val listingRecommendations =
         java.util.Collections.synchronizedMap(
             BoundedMap<CardKey, List<SearchResponse>>(RECOMMENDATION_CACHE_SIZE)
         )
@@ -1544,6 +1543,18 @@ open class ReliableProvider(
             fresh.recommendations =
                 recommendationCards(key, card.recommendations.orEmpty())
                     .map(covers::cachedSearchPoster)
+        }
+    }
+
+    // Keep peers from one query or category together. They still need a full review before display.
+    private fun rememberListing(
+        items: List<SearchResponse>,
+        filtered: Boolean = contentFilterEnabled,
+    ) {
+        if (items.size < 2) return
+        val peers = items.take(RECOMMENDATION_CACHE_SIZE)
+        synchronized(listingRecommendations) {
+            for (card in peers) listingRecommendations[CardKey(card.url, filtered)] = peers
         }
     }
 
@@ -1636,7 +1647,7 @@ open class ReliableProvider(
             if (source is NoodlePosterSource) NoodleCatalogue.keys(key.url)
             else Metadata.catalogueKeys(providerId, key.url)
         val eligible =
-            (proposed + searchRecommendations[key].orEmpty()).filter { card ->
+            (proposed + listingRecommendations[key].orEmpty()).filter { card ->
                 listingKeys(card).none(current::contains) &&
                     isListable(card.url) &&
                     accepts(card.name, Metadata.cardTags(card.url)) &&

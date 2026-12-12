@@ -7,6 +7,12 @@ class Context(private val preferences: Map<Pair<String, Int>, SharedPreferences>
     val applicationContext: Context
         get() = this
 
+    val filesDir: File by lazy {
+        java.nio.file.Files.createTempDirectory("cloudstream-probe-").toFile().also { dir ->
+            Runtime.getRuntime().addShutdownHook(Thread { dir.deleteRecursively() })
+        }
+    }
+
     val cacheDir: File?
         get() = null
 

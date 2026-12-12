@@ -319,6 +319,20 @@ internal object PageChecks {
             Playback.sources(sourceOnly).map { it.url } == listOf("https://example.org/actual.mp4"),
             "player links exclude related clips",
         )
+        val path = "/get_file/17/0123456789abcdef0123456789abcdef1234/1000/1234_720p.mp4/?br=981"
+        val license = "123456789123456"
+        val expected = KvsUrls.decode("function/0/https://example.org$path", license)
+        val player =
+            Jsoup.parse(
+                "<script>var player={license_code:'$license',video_alt_url2:'function/0/$path'," +
+                    "video_alt_url2_text:'720p'}</script>",
+                "https://example.org/videos/1234/",
+            )
+        verify(
+            expected != null &&
+                Playback.sources(player) == listOf(Playback.Source(expected, "720p")),
+            "root-relative KVS quality links resolve on the video page origin",
+        )
         verify(
             KvsUrls.decode("function/0/https://example.org/get_file/1/x.mp4", null) == null,
             "undecodable KVS URLs are not emitted as fake links",

@@ -23,6 +23,7 @@ private const val DEFAULT_COOLDOWN_SECONDS = 60L
 private const val MILLIS_PER_SECOND = 1000L
 private const val MAX_QUERY_WORDS = 3
 private const val RETRY_DELAY_MS = 40L
+private const val CONTEXT_TIMEOUT_MS = 3200L
 private const val SERVICE_TIMEOUT_MS = 1800L
 
 object Translation {
@@ -207,9 +208,37 @@ object Translation {
         return result.takeIf { it.isNotBlank() && valid }
     }
 
-    suspend fun translated(query: String): String? {
+    private val reflexivePast = Regex("[а-яё]+(лась|лся|лись)")
+    private val subject =
+        Regex("^(?:she|he|they) +(?:(?:got|was|were|had|has|have) +)?", RegexOption.IGNORE_CASE)
+
+    // A lone reflexive verb is often translated as an idiom. Supply its grammatical
+    // subject to the translator, then keep just the predicate for the site search.
+    suspend fun translated(query: String): String? = searchTranslation(query, ::text)
+
+    suspend fun searchTranslation(
+        query: String,
+        translate: suspend (String, String) -> String?,
+    ): String? {
         val phrase = Metadata.clean(query)
-        return text(phrase, target(phrase) ?: return null)
+        val language = target(phrase) ?: return null
+        val verb = reflexivePast.matchEntire(phrase.lowercase(Locale.ROOT))
+        if (verb != null) {
+            val pronoun =
+                when (verb.groupValues[1]) {
+                    "лась" -> "она"
+                    "лся" -> "он"
+                    else -> "они"
+                }
+            val sentence =
+                translate("$pronoun ${verb.value}", language)?.trim()?.trimEnd('.', '!', '?')
+            if (sentence != null && subject.containsMatchIn(sentence)) {
+                val predicate = subject.replaceFirst(sentence, "").trim()
+                if (target(predicate) == "ru") return predicate
+            }
+        }
+        val fallback = translate(phrase, language)
+        return fallback?.takeIf { verb == null || target(it.trimEnd('.', '!', '?')) == "ru" }
     }
 
     suspend fun text(query: String, target: String): String? =
@@ -313,9 +342,22 @@ object Translation {
                 wikidata.toString(),
                 "https://translate.google.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t&q=$encoded",
             )
-        for (endpoint in endpoints) {
+        val contextual =
+            source == "ru" &&
+                query.substringBefore(' ') in setOf("она", "он", "они") &&
+                reflexivePast.matches(query.substringAfter(' ', ""))
+        val ordered =
+            if (contextual)
+                endpoints.sortedByDescending {
+                    it.startsWith("https://api.mymemory.translated.net/")
+                }
+            else endpoints
+        for (endpoint in ordered) {
+            val timeout =
+                if (contextual && endpoint == ordered.first()) CONTEXT_TIMEOUT_MS
+                else SERVICE_TIMEOUT_MS
             val value =
-                RequestLimits.optional(SERVICE_TIMEOUT_MS) {
+                RequestLimits.optional(timeout) {
                     val request =
                         Request.Builder()
                             .url(endpoint)

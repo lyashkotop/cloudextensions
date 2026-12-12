@@ -92,7 +92,7 @@ internal fun testRecommendations() = runBlocking {
     )
     check(ids(other.search("2", 1).items) == listOf("2-match-1", "2-match-2"))
     check(ids(bdsm.search("3", 1).items) == listOf("3-match-1", "3-match-2", "3-match-3"))
-    val withFallback = ReliableProvider(regular, "HurtSex")
+    val withFallback = ReliableProvider(regular, "Semyana")
     withFallback.search("4", 1)
     check(
         ids(withFallback.load("$base/4-match-1").recommendations.orEmpty()) ==

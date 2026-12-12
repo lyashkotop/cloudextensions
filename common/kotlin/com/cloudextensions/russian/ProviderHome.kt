@@ -18,7 +18,7 @@ private const val FETCH_MS = 3_000L
 private const val HOME_LISTING_BUDGET_MS = 5_000L
 private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
 private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
-private const val PERDOL_HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
+private const val HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
 
 private const val HOME_LOOKAHEAD_MS = 600L
 
@@ -74,16 +74,19 @@ internal class ProviderHome(
                         }
                 }
             }
-        return if (homeListingPriority) {
-            homeListingSlots.withPermit {
-                val listingBudget =
-                    if (providerId == "TubeBDSM") TUBE_QUEUE_MS else HOME_QUEUED_LISTING_BUDGET_MS
-                RequestLimits.optional(listingBudget) { fetch() }
-                    ?: if (providerId == "Perdol" && page == 1)
-                        RequestLimits.optional(FETCH_MS) { fetch() }
-                    else null
-            }
-        } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
+        suspend fun attempt(): HomePageResponse? {
+            val budget =
+                when {
+                    providerId == "TubeBDSM" -> TUBE_QUEUE_MS
+                    homeListingPriority -> HOME_QUEUED_LISTING_BUDGET_MS
+                    else -> HOME_LISTING_BUDGET_MS
+                }
+            val result = RequestLimits.optional(budget) { fetch() }
+            // Retry a failed opening request once, never a confirmed empty category or later page.
+            if (result != null || page != 1) return result
+            return RequestLimits.optional(FETCH_MS) { fetch() }
+        }
+        return if (homeListingPriority) homeListingSlots.withPermit { attempt() } else attempt()
     }
 
     suspend fun browse(
@@ -107,9 +110,7 @@ internal class ProviderHome(
                 .filter { it.list.isNotEmpty() }
         }
         return if (rows.isEmpty()) {
-            val recent =
-                if (providerId == "Perdol") cachedRows(cached, PERDOL_HOME_RECOVERY_AGE_NANOS)
-                else null
+            val recent = if (result == null) cachedRows(cached, HOME_RECOVERY_AGE_NANOS) else null
             newHomePageResponse(recent?.items.orEmpty(), false)
         } else {
             val response = newHomePageResponse(rows, result?.hasNext == true)
