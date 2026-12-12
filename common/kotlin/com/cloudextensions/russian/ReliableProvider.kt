@@ -40,7 +40,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 
-private const val HOME_LISTING_SLOTS = 5
 private const val TUBE_ROW_SLOTS = 4
 private const val DEFAULT_ROW_SLOTS = 3
 private const val POSTER_PADDING_MS = 500L
@@ -58,22 +57,16 @@ private const val HOME_REVIEW_SLOTS = 12
 private const val CARD_REVIEW_MS = 3500L
 private const val DRAIN_MS = 300L
 private const val DEFAULT_BATCH = 6
-private const val HOME_CACHE_SIZE = 16
 private const val HOME_CANDIDATES = 18
 private const val HOME_BATCH = 4
 private const val HOME_MINIMUM = 4
 private const val HOME_CHECK_NS = 6_000_000_000L
 private const val HOME_SAMPLE = 12
-private const val TUBE_QUEUE_MS = 9_000L
-private const val FETCH_MS = 3_000L
 private const val HOME_RESERVE_NS = 6_000_000_000L
 private const val LARGE_ROW_SIZE = 24
 private const val ROW_SIZE = 20
 internal const val PRIORITY_CARDS = 3
 private const val SEARCH_HISTORY_SIZE = 32
-private const val EXTENDED_REVIEW_MS = 10_000L
-private const val DEFAULT_REVIEW_MS = 6_500L
-private const val REVIEW_START_NS = 10_000_000_000L
 private const val ALIAS_MS = 3000L
 private const val QUERY_MS = 2200L
 private const val SHORT_MERGE_MS = 800L
@@ -112,7 +105,7 @@ private val higherReviewConcurrency =
         "XHamster",
         "Xnxx",
     )
-internal const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
+private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
 private val slowFirstPageSources =
     setOf(
         "Vpoisk",
@@ -133,19 +126,14 @@ private val slowFirstPageSources =
     )
 private const val FIRST_PAGE_MERGE_MS = 1_700L
 private const val TAXONOMY_PAGE_TIMEOUT_MS = 4_500L
-private val russianLetters = Regex("[А-Яа-яЁё]")
+internal val russianLetters = Regex("[А-Яа-яЁё]")
 private val englishLetters = Regex("[A-Za-z]")
 private val uniqueResolutions = setOf("Beeg", "EPorner", "TubeBDSM")
 private val tracksRemovedVideos = setOf("HcBDSMX", "HurtSex", "PornVideos", "TubeSafari")
 internal val recommendFromSearch =
     setOf("Ebalka", "HurtSex", "NoodleMagazine", "PornVideos", "PornoRussia", "TubeBDSM")
-private const val HOME_LOOKAHEAD_MS = 600L
-private const val HOME_LISTING_BUDGET_MS = 5_000L
-private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
 private const val HOME_REVIEW_BUDGET_MS = 3_500L
 private const val HOME_REVIEW_BATCH_SIZE = 3
-private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
-private const val PERDOL_HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
 const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 3_500L
 private val cardPrefetchSlots = Semaphore(2)
@@ -181,7 +169,6 @@ open class ReliableProvider(
 
     private val quickHomepage = HomeCatalogue.supports(providerId)
     private val homeListingPriority = HomeCatalogue.needsListingPriority(providerId)
-    private val homeListingSlots = Semaphore(HOME_LISTING_SLOTS)
     private val homeRowReviewSlots =
         Semaphore(if (providerId == "TubeBDSM") TUBE_ROW_SLOTS else DEFAULT_ROW_SLOTS)
     override val mainPage
@@ -278,11 +265,7 @@ open class ReliableProvider(
             when {
                 listingImage?.startsWith("file:") == true -> emptyMap()
                 listingImage != null && listingImage != image ->
-                    covers.resolvedPosterHeaders(
-                        listingImage,
-                        card.url,
-                        card.posterHeaders.orEmpty(),
-                    )
+                    resolvedPosterHeaders(listingImage, card.url, card.posterHeaders.orEmpty())
                 else ->
                     Network.imageHeaders(listingImage, mainUrl.trimEnd('/') + "/") +
                         card.posterHeaders.orEmpty()
@@ -614,16 +597,7 @@ open class ReliableProvider(
 
     private val randomHome = RandomHome(::searchKey, ::listingKeys)
 
-    private data class HomeKey(
-        val origin: String,
-        val request: MainPageRequest,
-        val filtered: Boolean,
-    )
-
-    private data class CachedHome(val storedAt: Long, val response: HomePageResponse)
-
-    private val recentHome =
-        java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(HOME_CACHE_SIZE))
+    private val home = ProviderHome(source, providerId, randomHome, covers, ::visibleCard)
 
     private suspend fun reviewHomeRow(cards: List<SearchResponse>): List<SearchResponse> =
         withContext(Network.CacheDetail) {
@@ -658,87 +632,41 @@ open class ReliableProvider(
             accepted
         }
 
-    private suspend fun browseHome(page: Int, request: MainPageRequest): HomePageResponse {
-        val key = HomeKey(mainUrl, request, contentFilterEnabled)
-        val cached = if (page == 1) recentHome[key] else null
-        fun cachedRows(maxAge: Long): HomePageResponse? =
-            cached
-                ?.takeIf {
-                    System.nanoTime() - it.storedAt < maxAge &&
-                        it.response.items.all { row ->
-                            row.list.all { card ->
-                                isListable(card.url) &&
-                                    accepts(card.name, Metadata.cardTags(card.url))
-                            }
+    private suspend fun prepareHomeRow(
+        items: List<SearchResponse>,
+        deadline: Long,
+        fastReview: Boolean,
+    ): List<SearchResponse> {
+        val visible = cards(items, expandTitles = !requiresListingReview, warmPosters = !fastReview)
+        val checked =
+            if (requiresListingReview) {
+                val reviewDeadline = deadline - HOME_RESERVE_NS
+                when (providerId) {
+                    "TubeSafari",
+                    "HurtSex" ->
+                        withContext(Network.CacheDetail) {
+                            reviewedCards(
+                                visible.take(LARGE_ROW_SIZE),
+                                reviewDeadline,
+                                returnAfter = DEFAULT_BATCH,
+                                home = true,
+                            )
                         }
-                }
-                ?.response
-                ?.let { response ->
-                    if (source is NoodlePosterSource)
-                        newHomePageResponse(
-                            response.items.map {
-                                it.copy(list = it.list.map(covers::cachedSearchPoster))
-                            },
-                            response.hasNext,
+                    "PornVideos",
+                    "RoughXXXTube",
+                    "Strip2" ->
+                        reviewedCards(
+                            visible.take(ROW_SIZE),
+                            reviewDeadline,
+                            returnAfter = DEFAULT_BATCH,
                         )
-                    else response
+                    else -> reviewedCards(visible, reviewDeadline)
                 }
-        cachedRows(HOME_RESPONSE_CACHE_AGE_NANOS)?.let {
-            return it
-        }
-        fun recoverRow(): HomePageResponse {
-            val recent =
-                if (providerId == "Perdol") cachedRows(PERDOL_HOME_RECOVERY_AGE_NANOS) else null
-            return newHomePageResponse(recent?.items.orEmpty(), false)
-        }
-        suspend fun fetch() =
-            randomHome.page(
-                page,
-                request,
-                alreadyRandom = homeListingPriority,
-                lookAheadMillis = 0,
-            ) { number ->
-                Network.catalogue {
-                    val query = HomeCatalogue.query(request.data)
-                    if (query == null) source.getMainPage(number, request)
-                    else
-                        source.search(query, number)?.let {
-                            newHomePageResponse(request.name, it.items, it.hasNext)
-                        }
-                }
-            }
-        val result =
-            if (homeListingPriority) {
-                homeListingSlots.withPermit {
-                    val listingBudget =
-                        if (providerId == "TubeBDSM") TUBE_QUEUE_MS
-                        else HOME_QUEUED_LISTING_BUDGET_MS
-                    RequestLimits.optional(listingBudget) { fetch() }
-                        ?: if (providerId == "Perdol" && page == 1)
-                            RequestLimits.optional(FETCH_MS) { fetch() }
-                        else null
-                }
-            } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
-        if (result == null) return recoverRow()
+            } else visible
+        prefetchCards(checked)
+        ImagePrefetch.warm(checked, priority = true)
 
-        val rows = coroutineScope {
-            result.items
-                .map { row ->
-                    async {
-                        val visible = cards(row.list, expandTitles = false, warmPosters = false)
-                        val checked = if (requiresListingReview) reviewHomeRow(visible) else visible
-                        row.copy(list = covers.featured(checked, home = true))
-                    }
-                }
-                .awaitAll()
-                .filter { it.list.isNotEmpty() }
-        }
-        if (rows.isEmpty()) return recoverRow()
-        val response = newHomePageResponse(rows, result.hasNext)
-        if (page == 1 && rows.isNotEmpty() && key.filtered == contentFilterEnabled) {
-            recentHome[key] = CachedHome(System.nanoTime(), response)
-        }
-        return response
+        return covers.withResolvedPosters(checked, home = true, missingOnly = fastReview)
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse =
@@ -747,72 +675,27 @@ open class ReliableProvider(
                 return@required source.getMainPage(page, request)
                     ?: newHomePageResponse(emptyList(), false)
             }
-            if (quickHomepage) return@required browseHome(page, request)
+            if (quickHomepage)
+                return@required home.browse(page, request) { items ->
+                    val visible = cards(items, expandTitles = false, warmPosters = false)
+                    if (requiresListingReview) reviewHomeRow(visible) else visible
+                }
             val deadline = System.nanoTime() + LISTING_TIMEOUT_MS * NS_PER_MS
-            val fastDomashka = providerId == "Domashka"
-            val fastHome = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
-            val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
-            val lookAhead =
-                if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
             val result =
-                randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number
-                    ->
-                    if (fastReview || fastDomashka)
-                        Network.catalogue { source.getMainPage(number, request) }
-                    else source.getMainPage(number, request)
-                } ?: return@required newHomePageResponse(emptyList(), false)
+                home.standard(page, request)
+                    ?: return@required newHomePageResponse(emptyList(), false)
             val rows = coroutineScope {
                 result.items
                     .map { row ->
                         async {
-                            if (fastHome) {
+                            if (home.fastHome) {
                                 val catalogue =
                                     row.list.filter(::visibleCard).map { normalizeCard(it) }
                                 val ready = covers.fastHomeCards(catalogue)
                                 ImagePrefetch.warm(ready, priority = true)
                                 return@async row.copy(list = ready)
                             }
-                            val visible =
-                                cards(
-                                    row.list,
-                                    expandTitles = !requiresListingReview,
-                                    warmPosters = !fastReview,
-                                )
-                            val checked =
-                                if (requiresListingReview) {
-                                    val reviewDeadline = deadline - HOME_RESERVE_NS
-                                    when (providerId) {
-                                        "TubeSafari",
-                                        "HurtSex" ->
-                                            withContext(Network.CacheDetail) {
-                                                reviewedCards(
-                                                    visible.take(LARGE_ROW_SIZE),
-                                                    reviewDeadline,
-                                                    returnAfter = 6,
-                                                    home = true,
-                                                )
-                                            }
-                                        "PornVideos",
-                                        "RoughXXXTube",
-                                        "Strip2" ->
-                                            reviewedCards(
-                                                visible.take(ROW_SIZE),
-                                                reviewDeadline,
-                                                returnAfter = 6,
-                                            )
-                                        else -> reviewedCards(visible, reviewDeadline)
-                                    }
-                                } else visible
-                            prefetchCards(checked)
-                            ImagePrefetch.warm(checked, priority = true)
-                            row.copy(
-                                list =
-                                    covers.withResolvedPosters(
-                                        checked,
-                                        home = true,
-                                        missingOnly = fastReview,
-                                    )
-                            )
+                            row.copy(list = prepareHomeRow(row.list, deadline, home.fastReview))
                         }
                     }
                     .awaitAll()
@@ -868,13 +751,8 @@ open class ReliableProvider(
         companion: Deferred<String?>,
         onListing: (SearchResponseList, Boolean) -> Unit,
     ): SearchResponseList {
-        data class Batch(
-            val term: String,
-            val response: SearchResponseList?,
-            val error: Exception? = null,
-        )
-        suspend fun branch(term: String): Batch =
-            try {
+        val requests =
+            SearchQueries(query, page, history, providerId, requiresSearchReview) { term ->
                 val response = aggregateCatalogue { source.search(term, page) }
                 if (response != null) {
                     onListing(response, term == query)
@@ -887,91 +765,10 @@ open class ReliableProvider(
                             .toList()
                     ImagePrefetch.warm(first, priority = true)
                 }
-                Batch(term, response)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Batch(term, null, e)
+
+                response
             }
-        val translatedBudget =
-            if (providerId == "TubeSafari" || providerId == "RoughXXXTube") EXTENDED_REVIEW_MS
-            else DEFAULT_REVIEW_MS
-        val batches = coroutineScope {
-            if (forms.isEmpty()) {
-                val reviewStart = System.nanoTime() + REVIEW_START_NS
-                val original = async { branch(query) }
-                val translated = async {
-                    companion
-                        .await()
-                        ?.takeIf { page <= (history.aliasEnds[it] ?: Int.MAX_VALUE) }
-                        ?.let { RequestLimits.optional(translatedBudget) { branch(it) } }
-                }
-                val originalFirst = select {
-                    original.onAwait { true }
-                    translated.onAwait { false }
-                }
-                val first = if (originalFirst) original.await() else translated.await()
-                val other = if (originalFirst) translated else original
-                val second =
-                    if (
-                        requiresSearchReview &&
-                            !first?.response?.items.isNullOrEmpty() &&
-                            !other.isCompleted
-                    ) {
-                        // Reserve time to validate the first results.
-                        withTimeoutOrNull(remainingMillis(reviewStart)) { other.await() }
-                            .also { other.cancel() }
-                    } else other.await()
-                val alias = if (originalFirst) second else first
-                if (alias?.response?.hasNext == false) history.aliasEnds[alias.term] = page
-                if (originalFirst) listOfNotNull(first, second) else listOfNotNull(second, first)
-            } else {
-                val terms =
-                    listOf(query) +
-                        forms.filterNot { it.equals(Metadata.clean(query), ignoreCase = true) }
-                val replies =
-                    terms
-                        .filter { page <= (history.aliasEnds[it] ?: Int.MAX_VALUE) }
-                        .map { term ->
-                            async {
-                                term to
-                                    if (term == query) branch(term)
-                                    else RequestLimits.optional(translatedBudget) { branch(term) }
-                            }
-                        }
-                        .awaitAll()
-                for ((term, batch) in replies) {
-                    if (batch?.response?.hasNext == false) history.aliasEnds[term] = page
-                }
-                replies.mapNotNull { it.second }
-            }
-        }
-        val translatedTerm =
-            if (
-                providerId == "ProstoPorno" && forms.isEmpty() && Translation.target(query) == "ru"
-            ) {
-                batches
-                    .firstOrNull { it.term != query && !it.response?.items.isNullOrEmpty() }
-                    ?.term
-            } else null
-        val orderedBatches =
-            if (preferRussianSearch) batches.sortedBy { !russianLetters.containsMatchIn(it.term) }
-            else batches
-        val responses =
-            orderedBatches.mapNotNull { batch ->
-                val response = batch.response ?: return@mapNotNull null
-                if (translatedTerm == null || batch.term != query || response.items.size !in 1..2)
-                    return@mapNotNull response
-                // A short English listing can contain unrelated suggestions.
-                val matching =
-                    response.items.filter { card ->
-                        val text =
-                            (listOf(card.name) + Metadata.cardTags(card.url)).joinToString(" ")
-                        SearchListingEvidence.matchesTitle(text, query) ||
-                            SearchListingEvidence.matchesTitle(text, translatedTerm)
-                    }
-                newSearchResponseList(matching, response.hasNext)
-            }
+        val responses = requests.responses(forms, companion)
         history.reviewRank =
             if (requiresSearchReview && responses.count { it.items.isNotEmpty() } > 1) {
                 buildMap {
@@ -981,12 +778,6 @@ open class ReliableProvider(
                     }
                 }
             } else emptyMap()
-        if (
-            responses.isEmpty() ||
-                providerId == "BdsmPorn" && responses.none { it.items.isNotEmpty() }
-        ) {
-            batches.firstNotNullOfOrNull { it.error }?.let { throw it }
-        }
         return newSearchResponseList(responses.flatMap { it.items }, responses.any { it.hasNext })
     }
 
@@ -1085,12 +876,13 @@ open class ReliableProvider(
         replies.mapNotNull { it.second }
     }
 
-    private suspend fun combinedSearch(
-        query: String,
-        page: Int,
-        history: SearchHistory,
-        onListing: (SearchResponseList, Boolean) -> Unit,
-    ): SearchResponseList = coroutineScope {
+    private data class QueryTerms(
+        val aliases: Set<String>,
+        val forms: List<String>,
+        val translates: Boolean,
+    )
+
+    private fun queryTerms(query: String): QueryTerms {
         val bilingual = lang in listOf("ru", "en")
         val originalIsRussian = russianLetters.containsMatchIn(query)
         val aliases =
@@ -1117,6 +909,17 @@ open class ReliableProvider(
                     if (translates) Translation.searchForms(query, providerId) else emptySet()
                 }
                 .filterNot { russianOnly && Translation.target(it) == "ru" }
+
+        return QueryTerms(aliases, forms, translates)
+    }
+
+    private suspend fun combinedSearch(
+        query: String,
+        page: Int,
+        history: SearchHistory,
+        onListing: (SearchResponseList, Boolean) -> Unit,
+    ): SearchResponseList = coroutineScope {
+        val (aliases, forms, translates) = queryTerms(query)
         val companion = async {
             if (!translates || forms.isNotEmpty()) null
             else if (preferRussianSearch && englishLetters.containsMatchIn(query))
@@ -1155,6 +958,14 @@ open class ReliableProvider(
                     )
             }
         }
+        mergeSearchResults(search, feeds, history)
+    }
+
+    private fun mergeSearchResults(
+        search: Result<SearchResponseList>,
+        feeds: List<SearchResponseList>,
+        history: SearchHistory,
+    ): SearchResponseList {
         val original =
             if (feeds.any { it.items.isNotEmpty() }) search.getOrNull() else search.getOrThrow()
         val direct = original?.items.orEmpty()
@@ -1165,7 +976,7 @@ open class ReliableProvider(
                 categories.mapTo(hashSetOf(), ::searchKey).apply {
                     direct.forEach { remove(searchKey(it)) }
                 }
-        newSearchResponseList(
+        return newSearchResponseList(
             direct + categories,
             original?.hasNext == true || feeds.any { it.hasNext },
         )
@@ -1453,7 +1264,13 @@ open class ReliableProvider(
                 }
             val deadline = if (cached || budget != null) timing.listing else timing.coverDeadline()
             return when {
-                preferRussianSearch -> covers.prepareNoodleSearchPosters(fresh)
+                preferRussianSearch ->
+                    SearchPosters.prepareAll(
+                            fresh,
+                            NOODLE_SEARCH_POSTER_BUDGET_MS,
+                            covers::repairSearchPoster,
+                        )
+                        .also { ImagePrefetch.warm(it, priority = true) }
                 !timing.firstPage || cachedSize == fresh.size && confirmedPosters(fresh) ->
                     fresh.also { ImagePrefetch.warm(it, priority = true) }
                 else ->
@@ -1714,7 +1531,7 @@ open class ReliableProvider(
                 ?.takeIf { it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl) }
                 ?.let { poster ->
                     val headers =
-                        covers.resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
+                        resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
                     val ready =
                         if (poster.startsWith("file:"))
                             runCatching { File(URI(poster)).isFile }.getOrDefault(false)
@@ -1828,7 +1645,7 @@ open class ReliableProvider(
         return distinctListings(eligible).take(limit)
     }
 
-    private suspend fun recommendations(
+    private suspend fun loadRecommendations(
         key: CardKey,
         initialRecommendations: List<SearchResponse>,
     ): List<SearchResponse> {
@@ -1860,18 +1677,20 @@ open class ReliableProvider(
         return covers.featured(recommendationCards(key, checked), home = false)
     }
 
+    private suspend fun cardDetail(url: String, background: Boolean): LoadResponse {
+        val saved = savedReview(url, DETAIL_MAX_AGE_NANOS)?.detail as? MovieLoadResponse
+        return saved?.let(::snapshot)
+            ?: withContext(
+                if (background) Network.CacheDetail else Network.OpeningDetail + Network.CacheDetail
+            ) {
+                source.load(url)
+            }
+            ?: throw ErrorLoadingException("Источник не вернул карточку")
+    }
+
     private suspend fun loadCard(key: CardKey, background: Boolean): LoadResponse = coroutineScope {
         val url = key.url
-        val saved = savedReview(url, DETAIL_MAX_AGE_NANOS)?.detail as? MovieLoadResponse
-        val result =
-            saved?.let(::snapshot)
-                ?: withContext(
-                    if (background) Network.CacheDetail
-                    else Network.OpeningDetail + Network.CacheDetail
-                ) {
-                    source.load(url)
-                }
-                ?: throw ErrorLoadingException("Источник не вернул карточку")
+        val result = cardDetail(url, background)
         val listedTags = Metadata.cardTags(url)
         val tagsSource =
             (source as? DetailTagSource) ?: (source as? AdaptedProvider)?.detailTagSource
@@ -1889,7 +1708,7 @@ open class ReliableProvider(
         if (!stripStablePoster(result.posterUrl))
             result.posterUrl = Metadata.choosePoster(url, result.posterUrl)
         val initialRecommendations = result.recommendations.orEmpty()
-        val recommendations = async { recommendations(key, initialRecommendations) }
+        val recommendations = async { loadRecommendations(key, initialRecommendations) }
         if (result is MovieLoadResponse)
             covers.detail(result, url, background, warm = missingTags == null)
         val tags = missingTags?.await() ?: result.tags.orEmpty()

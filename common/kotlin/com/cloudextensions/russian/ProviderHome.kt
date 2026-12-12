@@ -1,0 +1,137 @@
+package com.cloudextensions.russian
+
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.newHomePageResponse
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+private const val HOME_LISTING_SLOTS = 5
+private const val HOME_CACHE_SIZE = 16
+private const val TUBE_QUEUE_MS = 9_000L
+private const val FETCH_MS = 3_000L
+private const val HOME_LISTING_BUDGET_MS = 5_000L
+private const val HOME_QUEUED_LISTING_BUDGET_MS = 6_000L
+private const val HOME_RESPONSE_CACHE_AGE_NANOS = 25_000_000_000L
+private const val PERDOL_HOME_RECOVERY_AGE_NANOS = 120_000_000_000L
+
+private const val HOME_LOOKAHEAD_MS = 600L
+
+internal class ProviderHome(
+    private val source: MainAPI,
+    private val providerId: String?,
+    private val randomHome: RandomHome,
+    private val covers: ProviderPosters,
+    private val visible: (SearchResponse) -> Boolean,
+) {
+    private val homeListingPriority = HomeCatalogue.needsListingPriority(providerId)
+    private val homeListingSlots = Semaphore(HOME_LISTING_SLOTS)
+
+    private data class HomeKey(
+        val origin: String,
+        val request: MainPageRequest,
+        val filtered: Boolean,
+    )
+
+    private data class CachedHome(val storedAt: Long, val response: HomePageResponse)
+
+    private val recentHome =
+        java.util.Collections.synchronizedMap(BoundedMap<HomeKey, CachedHome>(HOME_CACHE_SIZE))
+
+    private fun cachedRows(cached: CachedHome?, maxAge: Long): HomePageResponse? {
+        if (cached == null || System.nanoTime() - cached.storedAt >= maxAge) return null
+        val response = cached.response
+        return when {
+            response.items.any { row -> !row.list.all(visible) } -> null
+            source is NoodlePosterSource ->
+                newHomePageResponse(
+                    response.items.map { it.copy(list = it.list.map(covers::cachedSearchPoster)) },
+                    response.hasNext,
+                )
+            else -> response
+        }
+    }
+
+    private suspend fun listing(page: Int, request: MainPageRequest): HomePageResponse? {
+        suspend fun fetch() =
+            randomHome.page(
+                page,
+                request,
+                alreadyRandom = homeListingPriority,
+                lookAheadMillis = 0,
+            ) { number ->
+                Network.catalogue {
+                    val query = HomeCatalogue.query(request.data)
+                    if (query == null) source.getMainPage(number, request)
+                    else
+                        source.search(query, number)?.let {
+                            newHomePageResponse(request.name, it.items, it.hasNext)
+                        }
+                }
+            }
+        return if (homeListingPriority) {
+            homeListingSlots.withPermit {
+                val listingBudget =
+                    if (providerId == "TubeBDSM") TUBE_QUEUE_MS else HOME_QUEUED_LISTING_BUDGET_MS
+                RequestLimits.optional(listingBudget) { fetch() }
+                    ?: if (providerId == "Perdol" && page == 1)
+                        RequestLimits.optional(FETCH_MS) { fetch() }
+                    else null
+            }
+        } else RequestLimits.optional(HOME_LISTING_BUDGET_MS) { fetch() }
+    }
+
+    suspend fun browse(
+        page: Int,
+        request: MainPageRequest,
+        prepare: suspend (List<SearchResponse>) -> List<SearchResponse>,
+    ): HomePageResponse {
+        val key = HomeKey(source.mainUrl, request, ContentPolicy.enabledFor(providerId))
+        val cached = if (page == 1) recentHome[key] else null
+        val hit = cachedRows(cached, HOME_RESPONSE_CACHE_AGE_NANOS)
+        if (hit != null) return hit
+        val result = listing(page, request)
+        val rows = coroutineScope {
+            result
+                ?.items
+                .orEmpty()
+                .map { row ->
+                    async { row.copy(list = covers.featured(prepare(row.list), home = true)) }
+                }
+                .awaitAll()
+                .filter { it.list.isNotEmpty() }
+        }
+        return if (rows.isEmpty()) {
+            val recent =
+                if (providerId == "Perdol") cachedRows(cached, PERDOL_HOME_RECOVERY_AGE_NANOS)
+                else null
+            newHomePageResponse(recent?.items.orEmpty(), false)
+        } else {
+            val response = newHomePageResponse(rows, result?.hasNext == true)
+            if (page == 1 && key.filtered == ContentPolicy.enabledFor(providerId))
+                recentHome[key] = CachedHome(System.nanoTime(), response)
+            response
+        }
+    }
+
+    private val fastDomashka = providerId == "Domashka"
+    val fastHome
+        get() = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
+
+    val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
+
+    suspend fun standard(page: Int, request: MainPageRequest): HomePageResponse? {
+        val lookAhead =
+            if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
+        return randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
+            if (fastReview || fastDomashka)
+                Network.catalogue { source.getMainPage(number, request) }
+            else source.getMainPage(number, request)
+        }
+    }
+}
