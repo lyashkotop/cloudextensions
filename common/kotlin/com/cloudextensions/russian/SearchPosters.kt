@@ -14,7 +14,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val NS_PER_MS = 1_000_000L
 private const val BACKUP_DELAY_MS = 300L
 private const val PROBE_MS = 450L
 private const val REPAIR_MS = 650L
@@ -63,8 +62,7 @@ internal object SearchPosters {
         preserveOrder: Boolean = false,
         visible: Int = VISIBLE,
     ): List<SearchResponse> {
-        val budget =
-            minOf(coverBudgetMs ?: COVER_BUDGET_MS, (deadline - System.nanoTime()) / NS_PER_MS)
+        val budget = minOf(coverBudgetMs ?: COVER_BUDGET_MS, remainingMillis(deadline))
         if (items.isEmpty() || budget <= 0) return items
         val ready = ConcurrentHashMap<Int, SearchResponse>()
         val candidates = items.take(CANDIDATES)
@@ -140,7 +138,9 @@ internal object SearchPosters {
             url.startsWith("file:") -> localPosterExists(url)
             Metadata.imageUrl(card.url, url) == null -> false
             PosterRequests.knownUnavailable(url, headers) -> false
-            decode && withTimeoutOrNull(DECODE_BUDGET_MS) { ImagePrefetch.await(url, headers) } == true -> true
+            decode &&
+                withTimeoutOrNull(DECODE_BUDGET_MS) { ImagePrefetch.await(url, headers) } == true ->
+                true
             else -> PosterRequests.available(url, headers, PROBE_MS)
         }
     }

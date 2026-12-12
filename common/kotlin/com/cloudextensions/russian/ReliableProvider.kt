@@ -34,7 +34,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -80,27 +79,20 @@ private const val LARGE_ROW_SIZE = 24
 private const val ROW_SIZE = 20
 private const val PRIORITY_CARDS = 3
 private const val SEARCH_HISTORY_SIZE = 32
-private const val SEARCH_SAMPLE = 3
 private const val EXTENDED_REVIEW_MS = 10_000L
 private const val DEFAULT_REVIEW_MS = 6_500L
 private const val REVIEW_START_NS = 10_000_000_000L
 private const val ALIAS_MS = 3000L
 private const val QUERY_MS = 2200L
-private const val SAFARI_MS = 800L
+private const val SHORT_MERGE_MS = 800L
 private const val RELATED_MS = 3_500L
 private const val RELATED_DETAIL_MS = 2_000L
 private const val INITIAL_REVIEW_NS = 3_500_000_000L
-private const val SPARSE_RESERVE_NS = 4_500_000_000L
-private const val RECHECK_RESERVE_NS = 750_000_000L
-private const val BUFFER_PAGES = 3
 private const val RECHECK_LIMIT = 6
 private const val RECHECK_MS = 1_250L
-private const val RECHECK_NS = 2_000_000_000L
-private const val EXTRA_NS = 250_000_000L
-private const val LISTING_RESERVE_NS = 2_000_000_000L
 private const val RELATED_MARGIN_NS = 500_000_000L
+private const val CACHED_NOODLE_COVER_MS = 6_200L
 private const val NOODLE_COVER_MS = 3_400L
-private const val FIRST_PAGE_MARGIN_NS = 400_000_000L
 private const val OPEN_CARD_LIMIT = 12
 private const val RECOMMENDATION_CACHE_SIZE = 72
 private const val DETAIL_SAMPLE = 3
@@ -109,7 +101,6 @@ private const val TAGS_MS = 5700L
 private const val STRIP_DETAIL_MS = 6_000L
 private const val EBALKA_DETAIL_MS = 2_000L
 private const val NOODLE_DETAIL_MS = 5_500L
-private const val NS_PER_MS = 1_000_000L
 private const val DETAIL_MARGIN_NS = 950_000_000L
 private const val POSTER_SAMPLE = 3
 private const val STRIP_POSTER_MS = 1_900L
@@ -121,9 +112,7 @@ private const val PLAYER_TIMEOUT_MS = 45_000L
 private const val DETAIL_MAX_AGE_NANOS = 75_000_000_000L
 private const val DETAIL_PREFETCH_HEDGE_MS = 40L
 private const val SEARCH_REVIEW_LIMIT = 7
-private const val SEARCH_PAGE_MINIMUM = 5
 private const val SEARCH_LOCK_RESERVE_MS = 4_000L
-private const val SPARSE_SEARCH_RECHECK_MS = 5_500L
 private val higherReviewConcurrency =
     setOf(
         "HurtSex",
@@ -137,17 +126,7 @@ private val higherReviewConcurrency =
         "XHamster",
         "Xnxx",
     )
-private const val SEARCH_PAGE_SIZE = 20
-private const val FIRST_PAGE_EXTRA_MS = 1_200L
-private const val SEARCH_POSTER_COUNT = 3
-private const val NOODLE_SEARCH_PAGE_SIZE = 12
 private const val NOODLE_SEARCH_POSTER_BUDGET_MS = 10_000L
-private const val VERIFIED_SEARCH_CACHE_NANOS = 86_400_000_000_000L
-private const val SEARCH_CACHE_NANOS = 20_000_000_000L
-private const val MAX_UPSTREAM_PAGES_PER_EXPANSION = 4
-private const val SEARCH_REVIEW_BUDGET_MS = 1_600L
-private const val REQUIRED_SEARCH_REVIEW_BUDGET_MS = 6_000L
-private const val LISTING_TIMEOUT_MS = 22_000L
 private val slowFirstPageSources =
     setOf(
         "Vpoisk",
@@ -166,7 +145,6 @@ private val slowFirstPageSources =
         "TubeBDSM",
         "TubeSafari",
     )
-private const val FIRST_PAGE_TARGET_MS = 3_000L
 private const val FIRST_PAGE_MERGE_MS = 1_700L
 private const val TAXONOMY_PAGE_TIMEOUT_MS = 4_500L
 private val russianLetters = Regex("[А-Яа-яЁё]")
@@ -252,6 +230,12 @@ open class ReliableProvider(
 
     private val searchBudgetMs
         get() = searchPolicy?.listingTimeoutMs ?: LISTING_TIMEOUT_MS
+
+    private val firstPageMergeMs =
+        when (providerId) {
+            "RoughXXXTube", "TubeBDSM", "TubeSafari" -> SHORT_MERGE_MS
+            else -> FIRST_PAGE_MERGE_MS
+        }
 
     private val searchPosterReserveMs
         get() = if (preferRussianSearch) NOODLE_SEARCH_POSTER_BUDGET_MS + POSTER_PADDING_MS else 0L
@@ -342,10 +326,7 @@ open class ReliableProvider(
         warmPosters: Boolean = true,
     ): List<SearchResponse> = coroutineScope {
         val deadline = System.nanoTime() + TITLE_BUDGET_NS
-        val allowed =
-            distinctListings(
-                items.filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-            )
+        val allowed = distinctListings(items.filter(::visibleCard))
         val posters = allowed.map { card -> normalizeCard(card, title = card.name) }
         if (warmPosters) ImagePrefetch.warm(posters, priority = true)
         val titles =
@@ -608,8 +589,6 @@ open class ReliableProvider(
 
     private val homeReviewPermits = Semaphore(HOME_REVIEW_SLOTS)
 
-    private fun remainingMillis(deadline: Long) = (deadline - System.nanoTime()) / NS_PER_MS
-
     private suspend fun review(
         card: SearchResponse,
         deadline: Long,
@@ -798,10 +777,7 @@ open class ReliableProvider(
         early: Map<String, Deferred<Review?>>,
         firstPage: Boolean,
     ): List<SearchResponse> = coroutineScope {
-        val normalized =
-            items
-                .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
-                .map { normalizeCard(it) }
+        val normalized = items.filter(::visibleCard).map { normalizeCard(it) }
         ImagePrefetch.warm(normalized, priority = true)
         val reviewed =
             withContext(Network.CacheDetail) {
@@ -1023,12 +999,7 @@ open class ReliableProvider(
                         async {
                             if (fastHome) {
                                 val catalogue =
-                                    row.list
-                                        .filter {
-                                            isListable(it.url) &&
-                                                accepts(it.name, Metadata.cardTags(it.url))
-                                        }
-                                        .map { normalizeCard(it) }
+                                    row.list.filter(::visibleCard).map { normalizeCard(it) }
                                 val ready = fastHomeCards(catalogue)
                                 ImagePrefetch.warm(ready, priority = true)
                                 return@async row.copy(list = ready)
@@ -1090,49 +1061,14 @@ open class ReliableProvider(
 
     override suspend fun quickSearch(query: String): List<SearchResponse> = search(query, 1).items
 
-    private data class FirstSearchBatch(
-        val response: SearchResponseList,
-        val complete: Boolean = true,
-    )
-
-    private data class CompletedFirstSearch(
-        val response: SearchResponseList,
-        val history: SearchHistory,
-    )
-
     private val searchCompletion = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private data class SearchCandidates(
-        val cards: List<SearchResponse>,
-        val reviewRank: Map<String, Int>,
-        val categoryKeys: Set<String>,
-        val retried: Set<String> = emptySet(),
-    )
-
-    private data class SavedSearchPage(
-        val response: SearchResponseList,
-        val nextSourcePage: Int,
-        val canFetch: Boolean,
-        val pending: SearchCandidates?,
-    )
-
-    private class SearchHistory {
-        val mutex = Mutex()
-        @Volatile var reuseFirstUntil = System.nanoTime() + LISTING_TIMEOUT_MS * NS_PER_MS
-        val pages = SearchPageWindow<SavedSearchPage>()
-        val firstSeenAt = mutableMapOf<String, Int>()
-        var latestPage = 0
-        var reviewRank: Map<String, Int> = emptyMap()
-        var categoryKeys: Set<String> = emptySet()
-        @Volatile var pendingFirst: Deferred<CompletedFirstSearch>? = null
-        var taxonomy: List<Section>? = null
-        val taxonomyEnds = mutableMapOf<String, Int>()
-        val aliasEnds = mutableMapOf<String, Int>()
-    }
 
     private data class SearchCacheKey(val query: String, val filtered: Boolean)
 
     private val searchHistory = BoundedMap<SearchCacheKey, SearchHistory>(SEARCH_HISTORY_SIZE)
+
+    private fun visibleCard(card: SearchResponse) =
+        isListable(card.url) && accepts(card.name, Metadata.cardTags(card.url))
 
     private fun searchKey(card: SearchResponse): String =
         if (source is NoodlePosterSource && searchPolicy?.translateQueries == true)
@@ -1177,10 +1113,8 @@ open class ReliableProvider(
                     val first =
                         response.items
                             .asSequence()
-                            .filter {
-                                isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
-                            }
-                            .take(SEARCH_SAMPLE)
+                            .filter(::visibleCard)
+                            .take(SEARCH_POSTER_COUNT)
                             .map { normalizeCard(it, title = it.name) }
                             .toList()
                     ImagePrefetch.warm(first, priority = true)
@@ -1216,14 +1150,12 @@ open class ReliableProvider(
                             !first?.response?.items.isNullOrEmpty() &&
                             !other.isCompleted
                     ) {
-                        // Keep enough of the request deadline to validate the results already
-                        // received.
+                        // Reserve time to validate the first results.
                         withTimeoutOrNull(remainingMillis(reviewStart)) { other.await() }
                             .also { other.cancel() }
                     } else other.await()
-                listOfNotNull(if (originalFirst) second else first).forEach { batch ->
-                    if (batch.response?.hasNext == false) history.aliasEnds[batch.term] = page
-                }
+                val alias = if (originalFirst) second else first
+                if (alias?.response?.hasNext == false) history.aliasEnds[alias.term] = page
                 if (originalFirst) listOfNotNull(first, second) else listOfNotNull(second, first)
             } else {
                 val terms =
@@ -1262,8 +1194,7 @@ open class ReliableProvider(
                 val response = batch.response ?: return@mapNotNull null
                 if (translatedTerm == null || batch.term != query || response.items.size !in 1..2)
                     return@mapNotNull response
-                // A weak English result can be unrelated even when the translated search finds real
-                // matches.
+                // A short English listing can contain unrelated suggestions.
                 val matching =
                     response.items.filter { card ->
                         val text =
@@ -1404,11 +1335,10 @@ open class ReliableProvider(
                     }
                     .toSet()
             else emptySet()
-        val policy = source as? SearchPolicy
-        val russianOnly = policy?.russianTitlesOnly == true
+        val russianOnly = searchPolicy?.russianTitlesOnly == true
         val translates =
             bilingual &&
-                policy?.translateQueries != false &&
+                searchPolicy?.translateQueries != false &&
                 (source as? AdaptedProvider)?.translateQueries != false &&
                 (providerId != "XHamster" || originalIsRussian) &&
                 !(russianOnly && Translation.target(query) == "en") &&
@@ -1507,58 +1437,38 @@ open class ReliableProvider(
                     }
                 CompletedFirstSearch(response, branch)
             }
-        var keepRunning = false
-        try {
-            val mergeBudget =
-                when (providerId) {
-                    "RoughXXXTube",
-                    "TubeBDSM",
-                    "TubeSafari" -> SAFARI_MS
-                    else -> FIRST_PAGE_MERGE_MS
-                }
-            withTimeoutOrNull(mergeBudget) { combined.await() }
-                ?.let {
-                    return FirstSearchBatch(mergeFirstSearch(history, it))
-                }
+        suspend fun firstReady(partial: Deferred<SearchResponseList>) =
+            select<FirstSearchBatch> {
+                combined.onAwait { FirstSearchBatch(mergeFirstSearch(history, it)) }
+                partial.onAwait { FirstSearchBatch(it, complete = false) }
+            }
 
-            val (ready, full) =
-                select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
-                    combined.onAwait { null to it }
-                    original.onAwait { it to null }
-                }
-            if (full != null) return FirstSearchBatch(mergeFirstSearch(history, full))
+        try {
+            val full = withTimeoutOrNull(firstPageMergeMs) { combined.await() }
+            val batch =
+                if (full != null) FirstSearchBatch(mergeFirstSearch(history, full))
+                else firstReady(original)
+            if (batch.complete) return batch
             val eligible =
-                ready
-                    ?.items
-                    .orEmpty()
+                batch.response.items
                     .asSequence()
-                    .filter { isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url)) }
+                    .filter(::visibleCard)
                     .distinctBy(::searchKey)
                     .take(SEARCH_PAGE_MINIMUM)
                     .count()
-            val preview =
+            val tube = providerId == "TubeBDSM"
+            val minimum = if (tube) 1 else SEARCH_PAGE_MINIMUM
+            val result =
                 when {
-                    providerId == "TubeBDSM" && eligible == 0 -> {
-                        val (alternative, completed) =
-                            select<Pair<SearchResponseList?, CompletedFirstSearch?>> {
-                                combined.onAwait { null to it }
-                                translated.onAwait { it to null }
-                            }
-                        if (completed != null)
-                            return FirstSearchBatch(mergeFirstSearch(history, completed))
-                        checkNotNull(alternative)
-                    }
-                    providerId != "TubeBDSM" && eligible < SEARCH_PAGE_MINIMUM ->
-                        return FirstSearchBatch(mergeFirstSearch(history, combined.await()))
-                    else -> checkNotNull(ready)
+                    eligible >= minimum -> batch
+                    tube -> firstReady(translated)
+                    else -> FirstSearchBatch(mergeFirstSearch(history, combined.await()))
                 }
-
-            history.pendingFirst = combined
-            keepRunning = true
-            return FirstSearchBatch(preview, complete = false)
+            if (!result.complete) history.pendingFirst = combined
+            return result
         } finally {
             forwardListings.set(false)
-            if (!keepRunning) combined.cancel()
+            if (history.pendingFirst !== combined) combined.cancel()
         }
     }
 
@@ -1608,8 +1518,9 @@ open class ReliableProvider(
                 task.isCompleted -> task.await()
                 else ->
                     withTimeoutOrNull(remainingMillis(deadline - RELATED_MARGIN_NS)) {
-                        task.await()
-                    }.orEmpty()
+                            task.await()
+                        }
+                        .orEmpty()
             }
         }
 
@@ -1618,14 +1529,9 @@ open class ReliableProvider(
         related: List<SearchResponse>,
     ): List<SearchResponse> {
         val matched = matches.flatMap(::listingKeys).toSet()
-        return distinctListings(related)
-            .asSequence()
-            .filter {
-                isListable(it.url) &&
-                    accepts(it.name, Metadata.cardTags(it.url)) &&
-                    listingKeys(it).none(matched::contains)
-            }
-            .toList()
+        return distinctListings(related).filter {
+            visibleCard(it) && listingKeys(it).none(matched::contains)
+        }
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
@@ -1675,489 +1581,326 @@ open class ReliableProvider(
         cacheKey: SearchCacheKey,
         history: SearchHistory,
     ): SearchResponseList {
-        val firstPage = page == 1
-        val sparsePolicy = if (firstPage) searchPolicy?.sparseFirstPage else null
-        val relatedReserveMs = sparsePolicy?.relatedReserveMs ?: 0L
-        return RequestLimits.required(
-            "Поиск",
-            searchBudgetMs + searchPosterReserveMs + relatedReserveMs,
-        ) {
-            val started = System.nanoTime()
-            val listingDeadline = started + searchBudgetMs * NS_PER_MS
-            val firstPageTarget = started + FIRST_PAGE_TARGET_MS * NS_PER_MS
-            val relatedDeadline = listingDeadline + relatedReserveMs * NS_PER_MS
-            val minimum = sparsePolicy?.minimum ?: SEARCH_PAGE_MINIMUM
-            val quickFirstPage =
-                page == 1 &&
+        val first = page == 1
+        val sparse = if (first) searchPolicy?.sparseFirstPage else null
+        val timeout = searchBudgetMs + searchPosterReserveMs + (sparse?.relatedReserveMs ?: 0L)
+        return RequestLimits.required("Поиск", timeout) {
+            val englishQuery =
+                !russianLetters.containsMatchIn(query) && englishLetters.containsMatchIn(query)
+            val quick =
+                first &&
                     providerId in slowFirstPageSources &&
-                    !(preferRussianSearch &&
-                        !russianLetters.containsMatchIn(query) &&
-                        englishLetters.containsMatchIn(query))
-            run pageOutput@{
-                val refreshedFirst =
-                    if (
-                        page == 1 &&
-                            history.pendingFirst?.isCompleted == true &&
-                            history.latestPage < 2
-                    ) {
-                        finishFirstSearch(history, listingDeadline)?.also {
-                            history.pages.clearFirst()
-                            history.firstSeenAt.clear()
-                        }
-                    } else null
-                history.pages[page]?.let {
-                    val saved = it.response
-                    val fresh =
-                        distinctListings(
-                                saved.items.filter { card ->
-                                    isListable(card.url) &&
-                                        accepts(card.name, Metadata.cardTags(card.url))
-                                }
-                            )
-                            .map(::cachedSearchPoster)
-                    val visible =
-                        when {
-                            preferRussianSearch -> prepareNoodleSearchPosters(fresh)
-                            page == 1 &&
-                                (fresh.size != saved.items.size ||
-                                    fresh.take(SEARCH_POSTER_COUNT).any {
-                                        !SearchPosters.confirmed(it)
-                                    }) ->
-                                SearchPosters.prepare(
-                                    fresh,
-                                    listingDeadline,
-                                    ::repairSearchPoster,
-                                    ::queueHomePoster,
-                                    coverBudgetMs =
-                                        if (source is NoodlePosterSource) 6_200L else null,
-                                )
-                            else -> fresh.also { ImagePrefetch.warm(it, priority = true) }
-                        }
-                    prefetchCards(visible)
-                    val response = newSearchResponseList(visible, saved.hasNext)
-                    if (preferRussianSearch) history.pages[page] = it.copy(response = response)
-                    return@pageOutput response
-                }
-                // CloudStream normally calls consecutive pages. Independently requested pages
-                // retain
-                // the provider's existing numeric cursor behavior.
-                val previous = history.pages[page - 1]
-                var nextSourcePage = previous?.nextSourcePage ?: page
-                var canFetch = previous?.canFetch ?: true
-                var pending = previous?.pending
-                val seen =
-                    history.firstSeenAt
-                        .asSequence()
-                        .filter { it.value < page }
-                        .mapTo(hashSetOf()) { it.key }
-                val cards = mutableListOf<SearchResponse>()
-                val previousCards =
-                    if (providerId == "HcBDSMX") previous?.response?.items.orEmpty()
-                    else emptyList()
-                val categories = hashSetOf<String>()
-                var limit = MAX_UPSTREAM_PAGES_PER_EXPANSION
-                var deadline: Long? = null
-                var sparseDeadline: Long? = null
-                var extraDeadline: Long? = null
-                var fetchedExtraPage = false
-                var completeBatch = true
-                var completedFirst = refreshedFirst
-                var useFastBudget = quickFirstPage
-                val early = ConcurrentHashMap<String, Deferred<Review?>>()
-                val searchScope = CoroutineScope(coroutineContext)
-                var firstPhotos: Job? = null
-                val similarTasks = mutableMapOf<String, Deferred<List<SearchResponse>>>()
-                fun startSimilar(cards: List<SearchResponse>) {
-                    for (card in cards) similarTasks.getOrPut(searchKey(card)) {
-                        searchScope.async { findSearchRecommendations(card) }
-                    }
-                }
+                    !(preferRussianSearch && englishQuery)
+            val timing = SearchTiming(searchBudgetMs, first, sparse, quick)
+            PageLoader(query, page, history, timing, CoroutineScope(coroutineContext))
+                .load(cacheKey.filtered)
+        }
+    }
 
-                fun prepareLeadingCards(response: SearchResponseList, isOriginal: Boolean) {
-                    val items = response.items
-                    if (
-                        page != 1 ||
-                            providerId == null ||
-                            quickFirstPage && !requiresSearchReview && !isOriginal
-                    )
-                        return
-                    val earlyDeadline =
-                        minOf(
-                            listingDeadline - LISTING_RESERVE_NS,
-                            System.nanoTime() + INITIAL_REVIEW_NS,
-                        )
-                    val visible =
-                        items
-                            .asSequence()
-                            .filter {
-                                isListable(it.url) && accepts(it.name, Metadata.cardTags(it.url))
-                            }
-                            .distinctBy(::searchKey)
-                            .take(SEARCH_REVIEW_LIMIT)
-                            .toList()
-                    synchronized(early) {
-                        if (!preferRussianSearch && visible.isNotEmpty() && firstPhotos == null) {
-                            firstPhotos =
-                                searchScope.launch {
-                                    SearchPosters.precheck(
-                                        visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) }
-                                    )
-                                }
-                        }
-                        for (card in visible) {
-                            if (early.size >= SEARCH_REVIEW_LIMIT) break
-                            early.computeIfAbsent(videoKey(card.url)) {
-                                searchScope.async(Network.CacheDetail) {
-                                    review(card, earlyDeadline)
-                                }
-                            }
-                        }
-                    }
-                }
+    private inner class PageLoader(
+        val query: String,
+        val page: Int,
+        val history: SearchHistory,
+        val timing: SearchTiming,
+        scope: CoroutineScope,
+    ) {
+        private val previous by lazy(LazyThreadSafetyMode.NONE) { history.pages[page - 1] }
+        private val cursor by lazy(LazyThreadSafetyMode.NONE) { SearchCursor(page, previous) }
+        private val cards = mutableListOf<SearchResponse>()
+        private val categories = hashSetOf<String>()
+        private val checks = SearchCardChecks(timing, scope)
+        private var refreshed: SearchResponseList? = null
+        private val tube = providerId == "TubeBDSM"
 
-                while (cards.size < SEARCH_PAGE_SIZE * BUFFER_PAGES) {
-                    val followUp =
-                        when {
-                            extraDeadline != null -> extraDeadline
-                            sparsePolicy != null && cards.size in 1 until minimum ->
-                                sparseDeadline
-                                    ?: minOf(
-                                            listingDeadline - SPARSE_RESERVE_NS,
-                                            System.nanoTime() +
-                                                sparsePolicy.retryBudgetMs * NS_PER_MS,
-                                        )
-                                        .also { sparseDeadline = it }
-                            firstPage && cards.size < minimum && deadline != null ->
-                                sparseDeadline
-                                    ?: minOf(
-                                            listingDeadline - RECHECK_RESERVE_NS,
-                                            maxOf(System.nanoTime(), deadline) +
-                                                SPARSE_SEARCH_RECHECK_MS * NS_PER_MS,
-                                        )
-                                        .also { sparseDeadline = it }
-                            else -> null
-                        }
-                    val candidates: SearchCandidates
-                    val buffered = pending != null
-                    if (pending != null) candidates = pending
-                    else {
-                        if (
-                            !canFetch ||
-                                if (extraDeadline != null)
-                                    fetchedExtraPage || cards.size >= SEARCH_PAGE_SIZE * 2
-                                else limit <= 0
-                        )
-                            break
-                        history.reviewRank = emptyMap()
-                        history.categoryKeys = emptySet()
-                        val first =
-                            if (nextSourcePage == 1) {
-                                val continuation =
-                                    completedFirst
-                                        ?: finishFirstSearch(
-                                            history,
-                                            listingDeadline - LISTING_RESERVE_NS,
-                                        )
-                                completedFirst = null
-                                when {
-                                    continuation != null -> FirstSearchBatch(continuation)
-                                    useFastBudget && deadline == null ->
-                                        firstSearchBatch(query, history, ::prepareLeadingCards)
-                                    else -> null
-                                }
-                            } else null
-                        val fetchDeadline = followUp ?: deadline
-                        val result =
-                            first?.response
-                                ?: if (fetchDeadline == null) {
-                                    combinedSearch(
-                                        query,
-                                        nextSourcePage,
-                                        history,
-                                        ::prepareLeadingCards,
-                                    )
-                                } else
-                                    RequestLimits.optional(remainingMillis(fetchDeadline)) {
-                                        combinedSearch(
-                                            query,
-                                            nextSourcePage,
-                                            history,
-                                            ::prepareLeadingCards,
-                                        )
-                                    }
-                        if (result == null) break
-                        if (extraDeadline != null) fetchedExtraPage = true
-                        completeBatch = first?.complete != false
-                        canFetch = !completeBatch || result.hasNext
-                        if (completeBatch) nextSourcePage++
-                        limit--
-                        candidates =
-                            SearchCandidates(
-                                distinctListings(result.items),
-                                history.reviewRank,
-                                history.categoryKeys,
-                            )
+        suspend fun load(filtered: Boolean): SearchResponseList {
+            if (
+                timing.firstPage &&
+                    history.pendingFirst?.isCompleted == true &&
+                    history.latestPage < 2
+            ) {
+                refreshed =
+                    finishFirstSearch(history, timing.listing)?.also {
+                        history.pages.clearFirst()
+                        history.firstSeenAt.clear()
                     }
-                    val budget =
-                        if (requiresSearchReview) REQUIRED_SEARCH_REVIEW_BUDGET_MS
-                        else SEARCH_REVIEW_BUDGET_MS
-                    val reviewDeadline =
-                        followUp
-                            ?: deadline
-                            ?: minOf(
-                                    listingDeadline - LISTING_RESERVE_NS,
-                                    System.nanoTime() + budget * NS_PER_MS,
-                                )
-                                .also { deadline = it }
-                    val available =
-                        candidates.cards.filter {
-                            listingKeys(it).none(seen::contains) &&
-                                isListable(it.url) &&
-                                accepts(it.name, Metadata.cardTags(it.url))
-                        }
-                    val capacity =
-                        when {
-                            preferRussianSearch -> NOODLE_SEARCH_PAGE_SIZE
-                            extraDeadline == null -> SEARCH_PAGE_SIZE
-                            buffered -> SEARCH_PAGE_SIZE * BUFFER_PAGES
-                            else -> SEARCH_PAGE_SIZE * 2
-                        }
-                    val count = capacity - cards.size
-                    val batch = available.take(count)
-                    if (providerId == "HcBDSMX") {
-                        val possible =
-                            (batch + cards + previousCards).distinctBy { videoKey(it.url) }
-                        val repeated =
-                            possible
-                                .mapNotNull { Metadata.titleIdentity(it.name) }
-                                .groupingBy { it }
-                                .eachCount()
-                        val candidates =
-                            possible
-                                .filter {
-                                    val occurrences =
-                                        Metadata.titleIdentity(it.name)?.let(repeated::get) ?: 0
-                                    !Metadata.hcHasDuration(it.url) && occurrences > 1
-                                }
-                                .take(RECHECK_LIMIT)
-                        if (candidates.isNotEmpty()) {
-                            withTimeoutOrNull(minOf(RECHECK_MS, remainingMillis(reviewDeadline))) {
-                                candidates
-                                    .map { card -> async { review(card, reviewDeadline) } }
-                                    .awaitAll()
-                            }
-                            previousCards.flatMapTo(seen, ::listingKeys)
-                            cards.flatMapTo(seen, ::listingKeys)
-                        }
-                    }
-                    val freshBatch =
-                        distinctListings(batch.filter { listingKeys(it).none(seen::contains) })
-                    val fastDeadline =
-                        if (useFastBudget && providerId == "TubeBDSM" && freshBatch.isNotEmpty()) {
-                            minOf(reviewDeadline, System.nanoTime() + RECHECK_NS)
-                        } else if (useFastBudget && batch.size >= SEARCH_PAGE_MINIMUM) {
-                            minOf(
-                                reviewDeadline,
-                                maxOf(
-                                    System.nanoTime() + EXTRA_NS,
-                                    firstPageTarget - FIRST_PAGE_MARGIN_NS,
-                                ),
-                            )
-                        } else reviewDeadline
-                    var checked =
-                        prepareSearch(
-                            freshBatch,
-                            fastDeadline,
-                            candidates.reviewRank,
-                            early,
-                            firstPage = page == 1 && extraDeadline == null,
-                        )
-                    if (
-                        (checked.isEmpty() ||
-                            providerId != "TubeBDSM" &&
-                                firstPage &&
-                                checked.size < SEARCH_PAGE_MINIMUM) && fastDeadline < reviewDeadline
-                    ) {
-                        useFastBudget = false
-                        checked =
-                            prepareSearch(
-                                freshBatch,
-                                reviewDeadline,
-                                candidates.reviewRank,
-                                early,
-                                firstPage = true,
-                            )
-                    }
-                    if (
-                        !completeBatch &&
-                            (checked.isEmpty() ||
-                                providerId != "TubeBDSM" && cards.size + checked.size < minimum)
-                    ) {
-                        useFastBudget = false
-                        if (checked.isEmpty()) deadline = null
-                        cards += checked
-                        checked.forEach { seen.addAll(listingKeys(it)) }
-                        limit++
-                        continue
-                    }
-                    // Retry unconfirmed strict candidates once, after cards that have not been
-                    // checked yet.
-                    val checkedKeys = checked.mapTo(hashSetOf(), ::searchKey)
-                    checked =
-                        distinctListings(checked.filter { listingKeys(it).none(seen::contains) })
-                    val retry =
-                        if (requiresSearchReview)
-                            freshBatch.filter {
-                                val key = searchKey(it)
-                                key !in checkedKeys &&
-                                    (extraDeadline != null || key !in candidates.retried) &&
-                                    savedReview(it.url)?.allowed != false
-                            }
-                        else emptyList()
-                    val unchecked = available.drop(count)
-                    val rest = unchecked + retry
-                    pending =
-                        rest
-                            .takeIf { it.isNotEmpty() }
-                            ?.let {
-                                candidates.copy(
-                                    cards = it,
-                                    retried =
-                                        if (extraDeadline == null)
-                                            candidates.retried + retry.map(::searchKey)
-                                        else candidates.retried,
-                                )
-                            }
-                    cards += checked
-                    if (sparsePolicy != null && cards.size in 1..2) startSimilar(cards)
-                    else if (similarTasks.isNotEmpty()) similarTasks.values.forEach { it.cancel() }
-                    for (card in checked) {
-                        val key = searchKey(card)
-                        if (key in candidates.categoryKeys) categories += key
-                        seen.addAll(listingKeys(card))
-                    }
-                    // Retain the upstream cursor and unreviewed cards for the next page.
-                    if (providerId == "TubeBDSM" && firstPage && cards.isNotEmpty()) break
-                    if (preferRussianSearch && cards.size >= NOODLE_SEARCH_PAGE_SIZE) break
-                    val sparse = firstPage && cards.size < minimum
-                    val canFillSparsePage =
-                        sparse &&
-                            (pending != null || canFetch) &&
-                            sparseDeadline?.let { remainingMillis(it) > 0 } != false
-                    if (canFillSparsePage) useFastBudget = false
-                    val ready =
-                        !completeBatch ||
-                            cards.size >= minimum ||
-                            !canFillSparsePage && remainingMillis(reviewDeadline) <= 0 ||
-                            unchecked.isEmpty() &&
-                                retry.isNotEmpty() &&
-                                !(canFillSparsePage && canFetch)
-                    if (extraDeadline != null) {
-                        if (
-                            remainingMillis(extraDeadline) <= 0 ||
-                                unchecked.isEmpty() && retry.isNotEmpty()
-                        )
-                            break
-                    } else if (ready) {
-                        if (
-                            page != 1 ||
-                                cards.isEmpty() ||
-                                sparsePolicy != null && cards.size in 1..2 ||
-                                pending == null && !canFetch
-                        )
-                            break
-                        extraDeadline =
-                            minOf(
-                                listingDeadline - LISTING_RESERVE_NS,
-                                System.nanoTime() + FIRST_PAGE_EXTRA_MS * NS_PER_MS,
-                            )
-                        if (remainingMillis(extraDeadline) <= 0) break
-                        useFastBudget = false
-                        if (!completeBatch) {
-                            val full = finishFirstSearch(history, extraDeadline) ?: break
-                            pending =
-                                SearchCandidates(
-                                    distinctListings(full.items),
-                                    history.reviewRank,
-                                    history.categoryKeys,
-                                )
-                            canFetch = full.hasNext
-                            nextSourcePage = 2
-                            completeBatch = true
-                        }
-                    }
-                }
-
-                early.values.forEach { it.cancel() }
-                if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
-                val matches = cards.filter { isListable(it.url) }
-                val related =
-                    if (sparsePolicy != null && matches.size in 1..2) {
-                        startSimilar(matches)
-                        val available = awaitSimilar(matches, similarTasks, relatedDeadline)
-                        sparseSearchRecommendations(matches, available)
-                    } else emptyList()
-                similarTasks.values.forEach { it.cancel() }
-                if (!preferRussianSearch) prefetchCards(matches)
-                val coverBudget = if (source is NoodlePosterSource) NOODLE_COVER_MS else null
-                val coverDeadline =
-                    if (coverBudget != null) listingDeadline
-                    else if (useFastBudget)
-                        minOf(
-                            listingDeadline,
-                            maxOf(System.nanoTime() + FIRST_PAGE_MARGIN_NS, firstPageTarget),
-                        )
-                    else listingDeadline
-                val withCachedPosters = distinctListings(cards).map(::cachedSearchPoster)
-                val prepared =
-                    when {
-                        preferRussianSearch -> prepareNoodleSearchPosters(withCachedPosters)
-                        page == 1 ->
-                            SearchPosters.prepare(
-                                withCachedPosters,
-                                coverDeadline,
-                                ::repairSearchPoster,
-                                ::queueHomePoster,
-                                coverBudget,
-                            )
-                        else -> withCachedPosters.also { ImagePrefetch.warm(it, priority = true) }
-                    }
-                firstPhotos?.cancel()
-                if (preferRussianSearch) prefetchCards(prepared)
-                ImagePrefetch.warm(related)
-                val response =
-                    newSearchResponseList(
-                        distinctListings((prepared + related).filter { isListable(it.url) }),
-                        pending != null || canFetch,
-                    )
-                if (providerId in recommendFromSearch && prepared.size > 1) {
-                    synchronized(searchRecommendations) {
-                        for (card in prepared) searchRecommendations[
-                            CardKey(card.url, cacheKey.filtered)] = prepared
-                    }
-                }
-                if (page == 1) {
-                    val first = response.items.take(SEARCH_POSTER_COUNT)
-                    history.reuseFirstUntil =
-                        when {
-                            first.isEmpty() || cacheKey.filtered != contentFilterEnabled -> 0L
-                            history.pendingFirst != null -> System.nanoTime() + SEARCH_CACHE_NANOS
-                            response.hasNext && response.items.size < SEARCH_PAGE_MINIMUM -> 0L
-                            first.all(SearchPosters::confirmed) ->
-                                System.nanoTime() + VERIFIED_SEARCH_CACHE_NANOS
-                            else -> System.nanoTime() + SEARCH_CACHE_NANOS
-                        }
-                }
-                if (previous?.pending != null)
-                    history.pages[page - 1] = previous.copy(pending = null)
-                history.pages[page] = SavedSearchPage(response, nextSourcePage, canFetch, pending)
-                for (card in response.items) for (key in listingKeys(card)) {
-                    if (page < (history.firstSeenAt[key] ?: Int.MAX_VALUE))
-                        history.firstSeenAt[key] = page
-                }
-                history.latestPage = maxOf(history.latestPage, page)
-                response
             }
+            history.pages[page]?.let {
+                return cached(it)
+            }
+            val seen = history.seenBefore(page)
+            var more = true
+            while (more && cards.size < SEARCH_BUFFER_SIZE) {
+                val deadline = timing.fetchDeadline(cards.size)
+                val candidates = cursor.pending ?: fetch(deadline) ?: break
+                val reviewUntil = timing.reviewDeadline(deadline, requiresSearchReview)
+                more = collectBatch(candidates, seen, reviewUntil)
+            }
+            return finish(filtered)
+        }
+
+        private suspend fun finish(filtered: Boolean): SearchResponseList {
+            checks.early.values.forEach { it.cancel() }
+            if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
+            val matches = cards.filter { isListable(it.url) }
+            val related = checks.related(matches)
+            if (!preferRussianSearch) prefetchCards(matches)
+            val prepared = posters(distinctListings(cards))
+            checks.firstPhotos?.cancel()
+            if (preferRussianSearch) prefetchCards(prepared)
+            ImagePrefetch.warm(related)
+            val visible = distinctListings((prepared + related).filter { isListable(it.url) })
+            val response = newSearchResponseList(visible, cursor.hasNext)
+            if (providerId in recommendFromSearch && prepared.size > 1) {
+                synchronized(searchRecommendations) {
+                    for (card in prepared) searchRecommendations[CardKey(card.url, filtered)] =
+                        prepared
+                }
+            }
+            val sameFilter = filtered == contentFilterEnabled
+            history.save(page, cursor.saved(response), sameFilter, ::listingKeys)
+            return response
+        }
+
+        private suspend fun cached(saved: SavedSearchPage): SearchResponseList {
+            val items = saved.response.items
+            val fresh = distinctListings(items.filter(::visibleCard))
+            val visible = posters(fresh, items.size)
+            prefetchCards(visible)
+            val response = newSearchResponseList(visible, saved.response.hasNext)
+            if (preferRussianSearch) history.pages[page] = saved.copy(response = response)
+            return response
+        }
+
+        private suspend fun posters(
+            items: List<SearchResponse>,
+            cachedSize: Int? = null,
+        ): List<SearchResponse> {
+            val fresh = items.map(::cachedSearchPoster)
+            val cached = cachedSize != null
+            val budget =
+                when {
+                    source !is NoodlePosterSource -> null
+                    cached -> CACHED_NOODLE_COVER_MS
+                    else -> NOODLE_COVER_MS
+                }
+            val deadline = if (cached || budget != null) timing.listing else timing.coverDeadline()
+            return when {
+                preferRussianSearch -> prepareNoodleSearchPosters(fresh)
+                !timing.firstPage || cachedSize == fresh.size && confirmedPosters(fresh) ->
+                    fresh.also { ImagePrefetch.warm(it, priority = true) }
+                else ->
+                    SearchPosters.prepare(
+                        fresh,
+                        deadline,
+                        ::repairSearchPoster,
+                        ::queueHomePoster,
+                        budget,
+                    )
+            }
+        }
+
+        private suspend fun collectBatch(
+            candidates: SearchCandidates,
+            seen: MutableSet<String>,
+            reviewUntil: Long,
+        ): Boolean {
+            val available =
+                candidates.cards.filter { listingKeys(it).none(seen::contains) && visibleCard(it) }
+            val count = cursor.capacity(preferRussianSearch, timing.expanding) - cards.size
+            val batch = available.take(count)
+            if (providerId == "HcBDSMX") recheckDuplicates(batch, seen, reviewUntil)
+            val fresh = checks.unseen(batch, seen)
+            val checked = checks.verify(fresh, batch.size, candidates.reviewRank, reviewUntil)
+            val tooFew = !tube && cards.size + checked.size < timing.minimum
+            if (!cursor.complete && (checked.isEmpty() || tooFew)) {
+                timing.fast = false
+                if (checked.isEmpty()) timing.review = null
+                cards += checked
+                checked.flatMapTo(seen, ::listingKeys)
+                return true
+            }
+            val unchecked = available.drop(count)
+            cursor.pending = checks.remainder(candidates, unchecked, fresh, checked)
+            val accepted = checks.unseen(checked, seen)
+            cards += accepted
+            checks.updateSimilar(cards)
+            for (card in accepted) {
+                val key = searchKey(card)
+                if (key in candidates.categoryKeys) categories += key
+                seen.addAll(listingKeys(card))
+            }
+            return shouldContinue(reviewUntil, unchecked.isEmpty() && cursor.pending != null)
+        }
+
+        private suspend fun recheckDuplicates(
+            batch: List<SearchResponse>,
+            seen: MutableSet<String>,
+            deadline: Long,
+        ) {
+            val prior = previous?.response?.items.orEmpty()
+            val possible = (batch + cards + prior).distinctBy { videoKey(it.url) }
+            val counts =
+                possible
+                    .mapNotNull { Metadata.titleIdentity(it.name) }
+                    .groupingBy { it }
+                    .eachCount()
+            val repeated =
+                possible
+                    .filter {
+                        val occurrences = Metadata.titleIdentity(it.name)?.let(counts::get) ?: 0
+                        !Metadata.hcHasDuration(it.url) && occurrences > 1
+                    }
+                    .take(RECHECK_LIMIT)
+            if (repeated.isEmpty()) return
+            withTimeoutOrNull(minOf(RECHECK_MS, remainingMillis(deadline))) {
+                repeated.map { card -> async { review(card, deadline) } }.awaitAll()
+            }
+            prior.flatMapTo(seen, ::listingKeys)
+            cards.flatMapTo(seen, ::listingKeys)
+        }
+
+        private suspend fun fetch(deadline: Long?): SearchCandidates? {
+            if (!cursor.canRequest(timing.expanding, cards.size)) return null
+            history.reviewRank = emptyMap()
+            history.categoryKeys = emptySet()
+            suspend fun request() =
+                combinedSearch(query, cursor.nextSourcePage, history, checks::prepare)
+            val first = if (cursor.nextSourcePage == 1) firstBatch() else null
+            val result =
+                when {
+                    first != null -> first.response
+                    deadline == null -> request()
+                    else -> RequestLimits.optional(remainingMillis(deadline)) { request() }
+                }
+            return result?.let {
+                cursor.advance(it, first?.complete != false, timing.expanding)
+                history.candidates(distinctListings(it.items))
+            }
+        }
+
+        private suspend fun firstBatch(): FirstSearchBatch? {
+            val full = refreshed ?: finishFirstSearch(history, timing.reviewLimit)
+            refreshed = null
+            return when {
+                full != null -> FirstSearchBatch(full)
+                timing.fast && timing.review == null ->
+                    firstSearchBatch(query, history, checks::prepare)
+                else -> null
+            }
+        }
+
+        private suspend fun shouldContinue(deadline: Long, onlyRetries: Boolean): Boolean =
+            when {
+                tube && timing.firstPage && cards.isNotEmpty() -> false
+                preferRussianSearch && cards.size >= NOODLE_SEARCH_PAGE_SIZE -> false
+                timing.expanding -> remainingMillis(deadline) > 0 && !onlyRetries
+                cursor.needsBatch(timing, cards.size, deadline, onlyRetries) -> true
+                !cursor.hasNext || !timing.canExpand(cards.size) -> false
+                else -> expand()
+            }
+
+        private suspend fun expand(): Boolean {
+            val deadline = timing.expand()
+            val hasTime = remainingMillis(deadline) > 0
+            if (!hasTime || cursor.complete) return hasTime
+            val full = finishFirstSearch(history, deadline)
+            if (full != null)
+                cursor.resumeFirst(history.candidates(distinctListings(full.items)), full.hasNext)
+            return full != null
+        }
+    }
+
+    private inner class SearchCardChecks(val timing: SearchTiming, val scope: CoroutineScope) {
+        val early = ConcurrentHashMap<String, Deferred<Review?>>()
+        var firstPhotos: Job? = null
+        private val similar = mutableMapOf<String, Deferred<List<SearchResponse>>>()
+
+        fun remainder(
+            candidates: SearchCandidates,
+            unchecked: List<SearchResponse>,
+            fresh: List<SearchResponse>,
+            checked: List<SearchResponse>,
+        ): SearchCandidates? {
+            val retry =
+                if (requiresSearchReview) {
+                    val accepted = checked.mapTo(hashSetOf(), ::searchKey)
+                    fresh.filter {
+                        val key = searchKey(it)
+                        key !in accepted &&
+                            (timing.expanding || key !in candidates.retried) &&
+                            savedReview(it.url)?.allowed != false
+                    }
+                } else emptyList()
+            if (unchecked.isEmpty() && retry.isEmpty()) return null
+            val retried =
+                if (timing.expanding) candidates.retried
+                else candidates.retried + retry.map(::searchKey)
+            return candidates.copy(cards = unchecked + retry, retried = retried)
+        }
+
+        fun unseen(items: List<SearchResponse>, seen: Set<String>) =
+            distinctListings(items.filter { listingKeys(it).none(seen::contains) })
+
+        fun prepare(response: SearchResponseList, original: Boolean) {
+            if (!timing.firstPage || providerId == null) return
+            if (timing.quickStart && !requiresSearchReview && !original) return
+            val deadline = minOf(timing.reviewLimit, System.nanoTime() + INITIAL_REVIEW_NS)
+            val visible =
+                response.items
+                    .asSequence()
+                    .filter(::visibleCard)
+                    .distinctBy(::searchKey)
+                    .take(SEARCH_REVIEW_LIMIT)
+                    .toList()
+            synchronized(early) {
+                if (!preferRussianSearch && visible.isNotEmpty() && firstPhotos == null) {
+                    firstPhotos =
+                        scope.launch {
+                            SearchPosters.precheck(
+                                visible.take(SEARCH_POSTER_COUNT).map { normalizeCard(it) }
+                            )
+                        }
+                }
+                for (card in visible) {
+                    if (early.size >= SEARCH_REVIEW_LIMIT) break
+                    early.computeIfAbsent(videoKey(card.url)) {
+                        scope.async(Network.CacheDetail) { review(card, deadline) }
+                    }
+                }
+            }
+        }
+
+        suspend fun verify(
+            items: List<SearchResponse>,
+            batchSize: Int,
+            rank: Map<String, Int>,
+            deadline: Long,
+        ): List<SearchResponse> {
+            val tube = providerId == "TubeBDSM"
+            val initial = timing.initialDeadline(deadline, tube && items.isNotEmpty(), batchSize)
+            val checked =
+                prepareSearch(items, initial, rank, early, timing.firstPage && !timing.expanding)
+            val target = if (tube || !timing.firstPage) 1 else SEARCH_PAGE_MINIMUM
+            if (initial >= deadline || checked.size >= target) return checked
+            timing.fast = false
+            return prepareSearch(items, deadline, rank, early, firstPage = true)
+        }
+
+        fun updateSimilar(cards: List<SearchResponse>) {
+            if (timing.sparse == null) return
+            if (cards.size in 1..2) {
+                for (card in cards) similar.getOrPut(searchKey(card)) {
+                    scope.async { findSearchRecommendations(card) }
+                }
+            } else similar.values.forEach { it.cancel() }
+        }
+
+        suspend fun related(matches: List<SearchResponse>): List<SearchResponse> {
+            updateSimilar(matches)
+            if (timing.sparse == null || matches.size !in 1..2) return emptyList()
+            val available = awaitSimilar(matches, similar, timing.related)
+            similar.values.forEach { it.cancel() }
+            return sparseSearchRecommendations(matches, available)
         }
     }
 
