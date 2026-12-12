@@ -193,37 +193,42 @@ internal class NoodleHomePosters(
     private fun largerPreview(card: VideoCard): String? {
         val url = card.poster?.toHttpUrlOrNull() ?: return null
         val path = url.pathSegments
-        if (
-            url.host != "cdn2.pvvstream.pro" ||
-                path.size != PREVIEW_SEGMENTS ||
-                path[0] != "videos" ||
-                path[FILENAME_INDEX] != "preview_320.jpg" ||
-                NoodleCatalogue.identity(card.url) != "watch:${path[1]}_${path[2]}"
-        )
-            return null
-        return url.newBuilder().setPathSegment(FILENAME_INDEX, "preview_800.jpg").build().toString()
+        val isPreview =
+            path.size == PREVIEW_SEGMENTS &&
+                path[0] == "videos" &&
+                path[FILENAME_INDEX] == "preview_320.jpg"
+        return when {
+            url.host != "cdn2.pvvstream.pro" || !isPreview -> null
+            NoodleCatalogue.identity(card.url) != "watch:${path[1]}_${path[2]}" -> null
+            else ->
+                url.newBuilder()
+                    .setPathSegment(FILENAME_INDEX, "preview_800.jpg")
+                    .build()
+                    .toString()
+        }
     }
 
     companion object {
         const val LEADING_COVERS = 3
     }
 
+    private fun hasJpegSignature(bytes: ByteArray): Boolean {
+        if (bytes.size < SIGNATURE_BYTES) return false
+        return bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte()
+    }
+
     private fun usableJpeg(bytes: ByteArray): Boolean {
-        if (
-            bytes.size < SIGNATURE_BYTES ||
-                bytes[0] != 0xff.toByte() ||
-                bytes[1] != 0xd8.toByte() ||
-                bytes[2] != 0xff.toByte()
-        )
-            return false
+        if (!hasJpegSignature(bytes)) return false
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth < MIN_WIDTH || bounds.outHeight < MIN_HEIGHT) return false
+        return bounds.outWidth >= MIN_WIDTH &&
+            bounds.outHeight >= MIN_HEIGHT &&
+            hasContrast(bytes, maxOf(bounds.outWidth, bounds.outHeight))
+    }
+
+    private fun hasContrast(bytes: ByteArray, side: Int): Boolean {
         val sample =
-            BitmapFactory.Options().apply {
-                inSampleSize =
-                    (maxOf(bounds.outWidth, bounds.outHeight) / SAMPLE_SIDE).coerceAtLeast(1)
-            }
+            BitmapFactory.Options().apply { inSampleSize = (side / SAMPLE_SIDE).coerceAtLeast(1) }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sample) ?: return false
         return try {
             val brightness =
