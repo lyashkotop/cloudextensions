@@ -141,7 +141,11 @@ def main():
         common = work / 'common'
         compile_sources(tools, sorted((ROOT / 'common/kotlin').rglob('*.kt')), common)
         harness = work / 'probe'
-        compile_sources(tools, [ROOT / 'common/probes' / name for name in ('HostContext.kt', 'SiteHealthProbe.kt')], harness, [common])
+        probes = ROOT / 'common/probes'
+        compile_sources(tools, [
+            probes / 'android/content/Context.kt',
+            probes / 'com/cloudextensions/probes/SiteHealthProbe.kt',
+        ], harness, [common])
 
         def compile_provider(module):
             classes = work / module['id']

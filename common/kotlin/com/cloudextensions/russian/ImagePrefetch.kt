@@ -14,25 +14,43 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
+private const val PRIORITY_SLOTS = 3
+private const val BACKGROUND_SLOTS = 3
+private const val PRIORITY_QUEUE = 12
+private const val BACKGROUND_QUEUE = 12
+private const val TRACKED_POSTERS = 256
+private const val PRIORITY_COUNT = 3
+private const val BACKGROUND_COUNT = 9
+private const val PREFETCH_TTL_NS = 120_000_000_000L
+private const val PREFETCH_TIMEOUT_MS = 5000L
+private const val TARGET_WIDTH = 480
+private const val TARGET_HEIGHT = 320
+
 /** Warms the host's Coil cache for the rows most likely to be shown first. */
 object ImagePrefetch {
     @Volatile private var context: Context? = null
     @Volatile private var warned = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val priorityPermits = Semaphore(3)
-    private val backgroundPermits = Semaphore(3)
-    private val pendingPriority = Semaphore(12)
-    private val pendingBackground = Semaphore(12)
+    private val priorityPermits = Semaphore(PRIORITY_SLOTS)
+    private val backgroundPermits = Semaphore(BACKGROUND_SLOTS)
+    private val pendingPriority = Semaphore(PRIORITY_QUEUE)
+    private val pendingBackground = Semaphore(BACKGROUND_QUEUE)
+
     private data class Poster(val url: String, val headers: Map<String, String>)
 
     private class Pending(val started: Long) {
         val decoded = CompletableDeferred<Boolean>()
     }
 
-    private val scheduled = BoundedMap<Poster, Pending>(256)
+    private val scheduled = BoundedMap<Poster, Pending>(TRACKED_POSTERS)
     private val waitingBackground = mutableSetOf<Poster>()
     private val coil by lazy {
-        val singleton = try { coilClass("coil3.SingletonImageLoader") } catch (_: ClassNotFoundException) { null }
+        val singleton =
+            try {
+                coilClass("coil3.SingletonImageLoader")
+            } catch (_: ClassNotFoundException) {
+                null
+            }
         if (singleton == null) CoilAccess("coil", coilClass("coil.Coil"), "imageLoader")
         else CoilAccess("coil3", singleton, "get")
     }
@@ -45,9 +63,16 @@ object ImagePrefetch {
 
     fun warm(cards: List<SearchResponse>, priority: Boolean = false) {
         val ctx = context ?: return
-        cards.asSequence().mapNotNull { card ->
-            card.posterUrl?.takeIf(String::isNotBlank)?.let { Poster(it, card.posterHeaders.orEmpty().toMap()) }
-        }.distinct().take(if (priority) 3 else 9).forEach { warm(ctx, it, priority) }
+        cards
+            .asSequence()
+            .mapNotNull { card ->
+                card.posterUrl?.takeIf(String::isNotBlank)?.let {
+                    Poster(it, card.posterHeaders.orEmpty().toMap())
+                }
+            }
+            .distinct()
+            .take(if (priority) PRIORITY_COUNT else BACKGROUND_COUNT)
+            .forEach { warm(ctx, it, priority) }
     }
 
     fun warm(url: String?, headers: Map<String, String>) {
@@ -66,29 +91,32 @@ object ImagePrefetch {
         val workers = if (priority) priorityPermits else backgroundPermits
         val pending = Pending(System.nanoTime())
         synchronized(scheduled) {
-            val previous = scheduled[poster]?.takeIf { pending.started - it.started < 120_000_000_000L }
-            if (previous != null && !(priority && poster in waitingBackground)) return previous.decoded
+            val previous =
+                scheduled[poster]?.takeIf { pending.started - it.started < PREFETCH_TTL_NS }
+            if (previous != null && !(priority && poster in waitingBackground))
+                return previous.decoded
             if (!queue.tryAcquire()) return previous?.decoded
             if (priority) waitingBackground.remove(poster) else waitingBackground.add(poster)
             scheduled[poster] = pending
         }
         scope.launch {
             try {
-                val loaded = workers.withPermit {
-                    synchronized(scheduled) {
-                        if (scheduled[poster] !== pending) return@launch
-                        waitingBackground.remove(poster)
-                    }
-                    withTimeoutOrNull(5000) {
-                        val request = coil.enqueue(ctx, poster)
-                        try {
-                            val result = request.await()
-                            result != null && result.javaClass.simpleName != "ErrorResult"
-                        } finally {
-                            if (!request.isCompleted) request.cancel()
+                val loaded =
+                    workers.withPermit {
+                        synchronized(scheduled) {
+                            if (scheduled[poster] !== pending) return@launch
+                            waitingBackground.remove(poster)
+                        }
+                        withTimeoutOrNull(PREFETCH_TIMEOUT_MS) {
+                            val request = coil.enqueue(ctx, poster)
+                            try {
+                                val result = request.await()
+                                result != null && result.javaClass.simpleName != "ErrorResult"
+                            } finally {
+                                if (!request.isCompleted) request.cancel()
+                            }
                         }
                     }
-                }
                 if (loaded == true) {
                     PosterRequests.decoded(poster.url, poster.headers)
                     pending.decoded.complete(true)
@@ -118,7 +146,8 @@ object ImagePrefetch {
         Log.w("CloudExtensions", "Coil preloading unavailable: $reason")
     }
 
-    private fun coilClass(name: String): Class<*> = Class.forName(name, true, ImagePrefetch::class.java.classLoader)
+    private fun coilClass(name: String): Class<*> =
+        Class.forName(name, true, ImagePrefetch::class.java.classLoader)
 
     private class CoilAccess(prefix: String, singleton: Class<*>, getter: String) {
         private val imageRequest = coilClass("$prefix.request.ImageRequest")
@@ -126,22 +155,29 @@ object ImagePrefetch {
         private val newBuilder = builder.getConstructor(Context::class.java)
         private val loader = singleton.getMethod(getter, Context::class.java)
         private val data = builder.getMethod("data", Any::class.java)
-        private val size = builder.getMethod("size", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        private val size =
+            builder.getMethod("size", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         private val build = builder.getMethod("build")
         private val enqueue = coilClass("$prefix.ImageLoader").getMethod("enqueue", imageRequest)
         private val job = coilClass("$prefix.request.Disposable").getMethod("getJob")
-        private val headerType = if (prefix == "coil3") coilClass("coil3.network.NetworkHeaders") else null
-        private val headerBuilder = if (headerType != null) coilClass("coil3.network.NetworkHeaders\$Builder") else null
+        private val headerType =
+            if (prefix == "coil3") coilClass("coil3.network.NetworkHeaders") else null
+        private val headerBuilder =
+            if (headerType != null) coilClass("coil3.network.NetworkHeaders\$Builder") else null
         private val newHeaders = headerBuilder?.getConstructor()
-        private val setHeader = headerBuilder?.getMethod("set", String::class.java, String::class.java)
+        private val setHeader =
+            headerBuilder?.getMethod("set", String::class.java, String::class.java)
         private val buildHeaders = headerBuilder?.getMethod("build")
-        private val applyHeaders = if (headerType == null) builder.getMethod("headers", okhttp3.Headers::class.java)
-            else coilClass("coil3.network.ImageRequestsKt").getMethod("httpHeaders", builder, headerType)
+        private val applyHeaders =
+            if (headerType == null) builder.getMethod("headers", okhttp3.Headers::class.java)
+            else
+                coilClass("coil3.network.ImageRequestsKt")
+                    .getMethod("httpHeaders", builder, headerType)
 
         fun enqueue(context: Context, poster: Poster): Deferred<*> {
             val request = newBuilder.newInstance(context)
             data.invoke(request, poster.url)
-            size.invoke(request, 480, 320)
+            size.invoke(request, TARGET_WIDTH, TARGET_HEIGHT)
             if (newHeaders == null) {
                 val headers = okhttp3.Headers.Builder()
                 poster.headers.forEach { (name, value) -> headers.set(name, value) }
