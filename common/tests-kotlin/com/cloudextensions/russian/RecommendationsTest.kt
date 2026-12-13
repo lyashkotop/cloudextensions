@@ -32,6 +32,8 @@ internal fun testRecommendations() = runBlocking {
                 val id = url.substringAfterLast('/')
                 if (id == "slow") awaitCancellation()
                 return newMovieLoadResponse("Sample clip", url, TvType.NSFW, url) {
+                    if (id.startsWith("candidate-") && id.substringAfter("-").toInt() <= 36)
+                        tags = listOf("asmr")
                     when (id) {
                         "open" ->
                             recommendations =
@@ -44,6 +46,15 @@ internal fun testRecommendations() = runBlocking {
                                             TvType.NSFW,
                                         )
                                     }
+                        "sparse" ->
+                            recommendations =
+                                (1..48).map {
+                                    newMovieSearchResponse(
+                                        "Clip $it",
+                                        "$base/candidate-$it",
+                                        TvType.NSFW,
+                                    )
+                                }
                         "blocked" -> tags = listOf("asmr")
                         "description" -> plot = "Tagged hentai in the description."
                     }
@@ -56,6 +67,12 @@ internal fun testRecommendations() = runBlocking {
         val expected = (listOf("good") + related.take(RECOMMENDATION_LIMIT - 1)).map { "$base/$it" }
         check(card.recommendations.orEmpty().map { it.url } == expected)
     }
+
+    val sparseCard = withTimeout(CARD_TIMEOUT_MS) { api.load("$base/sparse") }
+    check(
+        sparseCard.recommendations.orEmpty().map { it.url } ==
+            (37..48).map { "$base/candidate-$it" }
+    )
 
     fun searchSource(policy: SparseFirstPage? = null) =
         object : MainAPI(), SearchPolicy {

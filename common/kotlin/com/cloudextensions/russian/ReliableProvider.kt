@@ -1707,16 +1707,17 @@ open class ReliableProvider(
         key: CardKey,
         initialRecommendations: List<SearchResponse>,
     ): List<SearchResponse> {
-        val candidates =
+        val pool =
             recommendationCards(
                 key,
                 cards(initialRecommendations, expandTitles = false, warmPosters = false),
-                limit = RECOMMENDATION_LIMIT * 3,
+                limit = RECOMMENDATION_CACHE_SIZE,
                 verifiedOnly = false,
             )
         // A completed search can already have enough fully reviewed peers. Do not
         // queue another page of detail requests while the user opens that result.
-        val ready = recommendationCards(key, candidates)
+        val candidates = pool.take(RECOMMENDATION_LIMIT * 3)
+        val ready = recommendationCards(key, pool)
         val checked =
             if (!key.filtered || ready.size == RECOMMENDATION_LIMIT) ready
             else {
@@ -1742,7 +1743,7 @@ open class ReliableProvider(
         // Give unreviewed peers a bounded chance when native related videos were
         // filtered out or slow. Never reuse a rejected result to fill the row.
         val pending =
-            recommendationCards(key, candidates, RECOMMENDATION_CACHE_SIZE, verifiedOnly = false)
+            pool
                 .filter { savedReview(it.url) == null }
                 .sortedBy { it in candidates }
                 .take(RECOMMENDATION_LIMIT)

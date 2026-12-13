@@ -10,11 +10,11 @@ import com.cloudextensions.russian.RequestLimits
 import com.cloudextensions.russian.RussianProvider
 import com.cloudextensions.russian.Section
 import com.cloudextensions.russian.SiteSpec
+import com.cloudextensions.russian.Translation
 import com.cloudextensions.russian.VideoDetail
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import java.util.Locale
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -353,7 +353,7 @@ class PornoRussiaProvider :
             runCatching { JSONTokener(it).nextValue() as? String }.getOrNull()
         }
 
-    private fun normalize(value: String) = value.lowercase(Locale.ROOT).replace('ё', 'е')
+    private fun normalize(value: String) = Translation.catalogueText(value)
 
     private companion object {
         const val queryKey = "_ce_search"

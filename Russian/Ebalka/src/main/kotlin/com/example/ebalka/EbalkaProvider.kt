@@ -130,6 +130,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         Section("Жена и муж","/tags/jena-i-muj/"),
     )
 )) {
+    override val requiresSearchReview = true
     override val relatedBudgetMillis = 2_800L
     override fun relatedCategoryUrls(document: Document) = publishedRelatedCategories(document)
 
@@ -215,7 +216,7 @@ class EbalkaProvider: RussianProvider(SiteSpec(
     private val ending = Regex("""(?:ая|ую|ые|ой|ых|ым|ого|ами|ями|ах|ям|ам|а|ы|у|е|и)$""")
 
     private fun terms(text: String): Set<String> =
-        word.findAll(text.lowercase().replace('ё', 'е')).map { match ->
+        word.findAll(Translation.catalogueText(text)).map { match ->
             val token = match.value
             val stem = token.replace(ending, "")
             if (stem.length >= MIN_STEM_LENGTH) stem else token

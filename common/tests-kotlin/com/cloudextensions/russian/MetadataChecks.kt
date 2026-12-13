@@ -121,6 +121,18 @@ internal object MetadataChecks {
             "anal category forms expand in both languages",
         )
         verify(
+            Translation.catalogueText("Попалась") == Translation.catalogueText("попались") &&
+                Translation.catalogueText("попался") == Translation.catalogueText("попалось") &&
+                Translation.catalogueText("попаласьбы") == "попаласьбы",
+            "Catalogue matching keeps complete reflexive past verbs together",
+        )
+        verify(
+            Translation.searchForms(" Русская ", "RoughXXXTube") == setOf("русские", "russian") &&
+                Translation.searchForms("русская", "Perdol").isEmpty() &&
+                Translation.searchForms("русская речь", "RoughXXXTube").isEmpty(),
+            "RoughXXXTube expands the standalone adjective only",
+        )
+        verify(
             Translation.searchAliases("BDSM") == setOf("бдсм", "bdsm"),
             "BDSM retains its two native spellings",
         )

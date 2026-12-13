@@ -101,10 +101,22 @@ object Translation {
     internal val bdsmPornHumiliationForms =
         setOf("унижение", "унижени", "унижения", "унижают", "humiliation", "humiliated")
 
-    internal fun searchForms(query: String, providerId: String? = null): Set<String> {
+    // Normalize only complete past-tense forms, never a prefix of a longer word.
+    private val pastEnding = Regex("""(?<=[а-яё]{3}л)(?:ась|ись|ось)(?![\p{L}\p{N}_])""")
+
+    fun catalogueText(value: String): String =
+        value.lowercase(Locale.ROOT).replace('ё', 'е').replace(pastEnding, "ся")
+
+    fun searchForms(query: String, providerId: String? = null): Set<String> {
         val term = Metadata.clean(query).lowercase(Locale.ROOT)
         if ((providerId == "TubeSafari" || providerId == "RoughXXXTube") && term in nudityForms)
             return nudityForms
+        // The Russian catalogue indexes this adjective under its plural form.
+        if (
+            providerId == "RoughXXXTube" &&
+                term in setOf("русская", "русский", "русское", "русские", "russian")
+        )
+            return setOf("русские", "russian")
         if (providerId == "BdsmPorn") {
             if (term == "русская") return setOf("russian")
             if (term in bdsmPornSlutForms) return bdsmPornSlutForms

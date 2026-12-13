@@ -18,6 +18,7 @@ class VideoHubProvider :
             cards = "a[href*=/video/]:has(.plugthumb)",
             link = "a[href]",
             titleSelector = ".titlebox",
+            related = "h3:contains(Related Videos) + .plugsblock, h3:contains(From This Category) + .plugsblock",
             tagSelector =
                 ".videoinfo a[href*=/category/], .video-info a[href*=/tag/], .tags a, .videopage " +
                     ".tagsbox a[href*=/tag/], .videopage .tagsbox a[href*=/category/]",

@@ -31,6 +31,7 @@ class TubeSafariProvider :
             cards = ".vid_li:has(a[href*=/video]), .vid_li:has(a[href*=/watch/])",
             link = "a[href*=/video],a[href*=/watch/]",
             titleSelector = ".vid_title,.video_title",
+            related = ".video_list:has(.vid_li)",
             searchMode = "get",
             tagSelector = ".video_tags a, .video_info a[href*=/search/], .tags a",
             descriptionSelector = ".video_description, .video_description p",
