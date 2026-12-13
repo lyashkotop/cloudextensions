@@ -130,6 +130,9 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         Section("Жена и муж","/tags/jena-i-muj/"),
     )
 )) {
+    override val relatedBudgetMillis = 2_800L
+    override fun relatedCategoryUrls(document: Document) = publishedRelatedCategories(document)
+
     private val englishHost = "www.fuckingbear.com"
     private val russianHost = Regex("""(?:ebalko\.1bigboss\.top|(?:[0-9]*ebalka|ebalka[0-9]+)\.ru\.actor)""")
     private val mirrors = listOf(
@@ -580,7 +583,10 @@ class EbalkaProvider: RussianProvider(SiteSpec(
                 }.awaitAll()
             }
         }
-        return cards.mapNotNull { accepted[it.url] }
+        // Keep the published image URL for CloudStream to load after a slow prefetch.
+        val ready = cards.mapNotNull { accepted[it.url] }
+        val pending = cards.filter { it.url !in accepted.keys && !it.posterUrl.isNullOrBlank() }
+        return ready + pending
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {

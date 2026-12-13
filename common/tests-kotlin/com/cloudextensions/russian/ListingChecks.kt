@@ -297,6 +297,21 @@ internal object ListingChecks {
                 Metadata.catalogueKey("HcBDSMX", "https://hcbdsm.com/video/201/"),
             "hcBDSM retains the reupload identity across URL aliases",
         )
+        val renamed =
+            Jsoup.parse(
+                """
+            <a class=clip href="/video/501/"><h3>Studio - Journey of a Young Russian Visitor</h3><span>22:29</span></a>
+            <a class=clip href="/video/502/"><h3>Other - Journey of a Russian Guest</h3><span>22:29</span></a>
+            <a class=clip href="/video/503/"><h3>Other - Journey of a Russian Guest</h3><span>22:30</span></a>
+            <a class=clip href="/video/504/"><h3>Independent other sample</h3><span>22:29</span></a>
+        """,
+                "https://hcbdsm.com/",
+            )
+        verify(
+            Metadata.cards(renamed, hcSpec).map { it.url.substringAfter("/video/") } ==
+                listOf("501/", "503/", "504/"),
+            "hcBDSM detects renamed clips without merging on runtime alone",
+        )
         val pervertiumAliases =
             Jsoup.parse(
                 "<a class=card href='/videos/123/old/?ref=feed' title='First Video'></a>" +

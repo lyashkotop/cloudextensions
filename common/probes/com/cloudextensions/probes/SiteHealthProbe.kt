@@ -2,6 +2,7 @@ package com.cloudextensions.probes
 
 import android.content.Context
 import com.cloudextensions.russian.HttpStatus
+import com.cloudextensions.russian.RECOMMENDATION_LIMIT
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
@@ -340,10 +341,15 @@ private suspend fun inspectSample(api: MainAPI, sample: SearchResponse, number: 
         fields = mapOf("count" to tags.size),
         sample = number,
     )
+    val similar = detail.recommendations.orEmpty().map { it.url }.toSet() - sample.url
     report(
         "recommendations",
-        if (detail.recommendations.isNullOrEmpty()) "missing" else "ok",
-        fields = mapOf("count" to detail.recommendations.orEmpty().size),
+        when {
+            similar.isEmpty() -> "missing"
+            similar.size < RECOMMENDATION_LIMIT -> "partial"
+            else -> "ok"
+        },
+        fields = mapOf("count" to similar.size),
         sample = number,
     )
     stage("detail_cover", COVER_MS, { mapOf("http" to it) }, sample = number) {

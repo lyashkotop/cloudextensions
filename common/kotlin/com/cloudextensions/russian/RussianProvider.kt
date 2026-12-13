@@ -490,7 +490,8 @@ open class RussianProvider(val spec: SiteSpec) : MainAPI(), SearchPolicy, Search
                 } catch (_: Exception) {}
             }
         }
-        if (result.size < RECOMMENDATION_LIMIT) {
+        val categoryTarget = if (spec.id == "Ebalka") RELATED_CARD_LIMIT else RECOMMENDATION_LIMIT
+        if (result.size < categoryTarget) {
             val origin = document.baseUri().toHttpUrlOrNull()
             val categories =
                 relatedCategoryUrls(document)

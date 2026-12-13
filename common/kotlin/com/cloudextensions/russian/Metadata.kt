@@ -70,7 +70,8 @@ object Metadata {
 
     private data class CachedPoster(val url: String, val savedAtNanos: Long)
 
-    private val posters = Collections.synchronizedMap(BoundedMap<String, CachedPoster>(RECORD_LIMIT))
+    private val posters =
+        Collections.synchronizedMap(BoundedMap<String, CachedPoster>(RECORD_LIMIT))
     private val durations = Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
     private val streakListingKeys =
         Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
@@ -85,6 +86,8 @@ object Metadata {
     private val tubeErrorPrefix =
         Regex("""(?iu)^(?:видео недоступно|video (?:is )?unavailable)(?:[\s:!.–—-]+|$)""")
     private val hcPosterKeys = Collections.synchronizedMap(BoundedMap<String, String>(RECORD_LIMIT))
+    private val hcLocalPoster = Regex("""^/vthumbs/(\d+)/[^/]+$""")
+    private const val HC_PHRASE_WORDS = 4
     private val hcSourcePoster = Regex("""^/media/videos/tmb/(\d+)/[^/]+$""")
     private val hcClock = Regex("""(?:[0-9]+:)?[0-9]{1,2}:[0-9]{2}""")
     private val tubeClock = Regex("""(?:[0-9]+:)?[0-9]{1,2}:[0-9]{2}""")
@@ -102,7 +105,27 @@ object Metadata {
         val reupload = listingReuploadKey(source, url)
         return when (source) {
             "TubeBDSM" -> setOfNotNull(key, videoKey(url), reupload, tubeClipKeys[url])
-            "HcBDSMX" -> setOfNotNull(key, videoKey(url), reupload, hcPosterKeys[videoKey(url)])
+            "HcBDSMX" -> {
+                val keys = setOfNotNull(key, videoKey(url), reupload, hcPosterKeys[videoKey(url)])
+                if (!key.startsWith("hcbdsm:clip:")) return keys
+                val words = key.substringAfter("hcbdsm:clip:").substringAfterLast(':').split(' ')
+                val prefix = key.substringBeforeLast(':')
+                // Retitled copies sometimes insert one adjective inside the same phrase.
+                val phrases =
+                    words.windowed(HC_PHRASE_WORDS) +
+                        words.windowed(HC_PHRASE_WORDS + 1).flatMap { window ->
+                            (1 until window.lastIndex).map { skip ->
+                                window.filterIndexed { index, _ -> index != skip }
+                            }
+                        }
+                keys +
+                    phrases
+                        .filter { phrase ->
+                            phrase.count { it.length > 2 } >= 2 &&
+                                phrase.none { it.all(Char::isDigit) }
+                        }
+                        .map { "$prefix:phrase:${it.joinToString(" ")}" }
+            }
             else -> setOfNotNull(key, reupload)
         }
     }
@@ -110,11 +133,14 @@ object Metadata {
     private val tubeVideoPath = Regex("""^/videos?/(\d+)(?:/|$)""")
 
     fun tubeOutboundDestination(url: String): okhttp3.HttpUrl? {
-        val buffer = url.toHttpUrlOrNull()
-            ?.takeIf { it.host.removePrefix("www.") == "tubebdsm.com" && it.encodedPath == "/out/" }
-            ?.queryParameter("l")
-            ?.takeIf { it.length in MIN_TOKEN_LENGTH..MAX_TOKEN_LENGTH }
-            ?.decodeBase64() ?: return null
+        val buffer =
+            url.toHttpUrlOrNull()
+                ?.takeIf {
+                    it.host.removePrefix("www.") == "tubebdsm.com" && it.encodedPath == "/out/"
+                }
+                ?.queryParameter("l")
+                ?.takeIf { it.length in MIN_TOKEN_LENGTH..MAX_TOKEN_LENGTH }
+                ?.decodeBase64() ?: return null
         // The redirect record includes a length-prefixed destination followed by feed-specific
         // fields.
         val scanEnd = minOf(SCAN_LIMIT, buffer.size - TRAILER_BYTES)
@@ -633,6 +659,12 @@ object Metadata {
             titleIdentity(title)?.let { hcListingKeys.putIfAbsent(id, "hcbdsm:clip:$duration:$it") }
         val image = poster?.toHttpUrlOrNull() ?: return
         val host = image.host
+        if (host == "hcbdsm.com" || host.endsWith(".hcbdsm.com")) {
+            hcLocalPoster.matchEntire(image.encodedPath)?.let {
+                hcPosterKeys.putIfAbsent(id, "hcbdsm:thumbnail:${it.groupValues[1]}")
+            }
+            return
+        }
         if (host != "bdsmstreak.com" && !host.endsWith(".bdsmstreak.com")) return
         val sourceId = hcSourcePoster.matchEntire(image.encodedPath)?.groupValues?.get(1) ?: return
         hcPosterKeys.putIfAbsent(id, "hcbdsm:source:$sourceId")

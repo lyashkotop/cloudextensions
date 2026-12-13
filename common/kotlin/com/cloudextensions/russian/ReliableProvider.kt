@@ -80,11 +80,13 @@ private const val CACHED_NOODLE_COVER_MS = 6_200L
 private const val NOODLE_COVER_MS = 3_400L
 private const val OPEN_CARD_LIMIT = 12
 private const val RECOMMENDATION_CACHE_SIZE = 72
+private const val EBALKA_LISTING_KEYS = 512
 private const val DETAIL_SAMPLE = 3
 private const val DETAIL_MS = 3500L
 private const val TAGS_MS = 5700L
 private const val STRIP_DETAIL_MS = 6_000L
-private const val EBALKA_DETAIL_MS = 2_000L
+private const val EBALKA_OPENING_MS = 2_000L
+private const val EBALKA_DETAIL_MS = 7_500L
 private const val NOODLE_DETAIL_MS = 5_500L
 private const val PLAYER_TIMEOUT_MS = 45_000L
 
@@ -345,9 +347,8 @@ open class ReliableProvider(
     private val reviewPermits =
         Semaphore(
             when {
-                providerId == "TubeBDSM" || providerId == "NoodleMagazine" -> MAX_REVIEW_SLOTS
+                providerId in setOf("TubeBDSM", "NoodleMagazine", "Ebalka") -> MAX_REVIEW_SLOTS
                 providerId in higherReviewConcurrency -> HIGH_REVIEW_SLOTS
-                providerId == "Ebalka" -> STANDARD_REVIEW_SLOTS
                 requiresSearchReview || requiresListingReview -> STANDARD_REVIEW_SLOTS
                 else -> DEFAULT_REVIEW_SLOTS
             }
@@ -601,7 +602,7 @@ open class ReliableProvider(
 
     private suspend fun reviewOpeningCards(items: List<SearchResponse>): List<SearchResponse> {
         val first = items.take(HOME_BATCH)
-        val deadline = System.nanoTime() + EBALKA_DETAIL_MS * NS_PER_MS
+        val deadline = System.nanoTime() + EBALKA_OPENING_MS * NS_PER_MS
         val verified =
             withContext(Network.CacheDetail) {
                 Network.catalogue { reviewedCards(first, deadline, home = true) }
@@ -1526,7 +1527,9 @@ open class ReliableProvider(
         java.util.Collections.synchronizedMap(BoundedMap<CardKey, OpenedCard>(OPEN_CARD_LIMIT))
     private val listingRecommendations =
         java.util.Collections.synchronizedMap(
-            BoundedMap<CardKey, List<SearchResponse>>(RECOMMENDATION_CACHE_SIZE)
+            BoundedMap<CardKey, List<SearchResponse>>(
+                if (providerId == "Ebalka") EBALKA_LISTING_KEYS else RECOMMENDATION_CACHE_SIZE
+            )
         )
     private val preparing = ConcurrentHashMap<CardKey, CompletableDeferred<Unit>>()
 
@@ -1544,34 +1547,45 @@ open class ReliableProvider(
                 !accepts(card.name, card.tags.orEmpty() + Metadata.cardTags(key.url), card.plot)
         )
             return null
-        return snapshot(card).also { fresh ->
-            val existing = fresh.posterUrl
-            val localCover =
-                if (
-                    source is NoodlePosterSource &&
-                        (existing.isNullOrBlank() ||
-                            !PosterRequests.confirmed(existing, fresh.posterHeaders.orEmpty()))
-                )
-                    source.cachedCover(key.url)
-                else null
-            (localCover ?: Metadata.savedPoster(key.url))
-                ?.takeIf { it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl) }
-                ?.let { poster ->
-                    val headers =
-                        resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
-                    val ready =
-                        if (poster.startsWith("file:"))
-                            runCatching { File(URI(poster)).isFile }.getOrDefault(false)
-                        else PosterRequests.confirmed(poster, headers)
-                    if (ready) {
-                        fresh.posterUrl = poster
-                        fresh.posterHeaders = headers
+        val fresh =
+            snapshot(card).also { fresh ->
+                val existing = fresh.posterUrl
+                val localCover =
+                    if (
+                        source is NoodlePosterSource &&
+                            (existing.isNullOrBlank() ||
+                                !PosterRequests.confirmed(existing, fresh.posterHeaders.orEmpty()))
+                    )
+                        source.cachedCover(key.url)
+                    else null
+                (localCover ?: Metadata.savedPoster(key.url))
+                    ?.takeIf { it != fresh.posterUrl && !stripStablePoster(fresh.posterUrl) }
+                    ?.let { poster ->
+                        val headers =
+                            resolvedPosterHeaders(poster, key.url, fresh.posterHeaders.orEmpty())
+                        val ready =
+                            if (poster.startsWith("file:"))
+                                runCatching { File(URI(poster)).isFile }.getOrDefault(false)
+                            else PosterRequests.confirmed(poster, headers)
+                        if (ready) {
+                            fresh.posterUrl = poster
+                            fresh.posterHeaders = headers
+                        }
                     }
-                }
-            fresh.recommendations =
-                recommendationCards(key, card.recommendations.orEmpty())
-                    .map(covers::cachedSearchPoster)
-        }
+                fresh.recommendations =
+                    recommendationCards(key, card.recommendations.orEmpty())
+                        .map(covers::cachedSearchPoster)
+            }
+        // The review cache can evict peers before the open card expires. Rebuild
+        // the recommendations through normal filtering instead of serving an empty cache hit.
+        if (
+            key.filtered &&
+                fresh.recommendations.isNullOrEmpty() &&
+                (!card.recommendations.isNullOrEmpty() ||
+                    !listingRecommendations[key].isNullOrEmpty())
+        )
+            return null
+        return fresh
     }
 
     // Keep peers from one query or category together. They still need a full review before display.
@@ -1721,7 +1735,29 @@ open class ReliableProvider(
                 }
             }
 
-        return covers.featured(recommendationCards(key, checked), home = false)
+        val selected = recommendationCards(key, checked)
+        if (!key.filtered || selected.size >= RECOMMENDATION_LIMIT)
+            return covers.featured(selected, home = false)
+
+        // Give unreviewed peers a bounded chance when native related videos were
+        // filtered out or slow. Never reuse a rejected result to fill the row.
+        val pending =
+            recommendationCards(key, candidates, RECOMMENDATION_CACHE_SIZE, verifiedOnly = false)
+                .filter { savedReview(it.url) == null }
+                .sortedBy { it in candidates }
+                .take(RECOMMENDATION_LIMIT)
+        if (pending.isEmpty()) return covers.featured(selected, home = false)
+        val extra =
+            withContext(Network.CacheDetail) {
+                Network.catalogue {
+                    reviewedCards(
+                        pending,
+                        System.nanoTime() + CARD_REVIEW_MS * NS_PER_MS,
+                        returnAfter = RECOMMENDATION_LIMIT - selected.size,
+                    )
+                }
+            }
+        return covers.featured(recommendationCards(key, selected + extra), home = false)
     }
 
     private suspend fun cardDetail(url: String, background: Boolean): LoadResponse {
