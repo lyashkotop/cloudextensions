@@ -69,13 +69,14 @@ private const val NEXT_DELAY_MS = 900L
 private const val NEXT_TIMEOUT_MS = 7500L
 private const val PRELOAD_MS = 3800L
 private const val HOME_CARDS_MS = 4000L
-private const val FALLBACK_DELAY_MS = 850L
+private const val FALLBACK_DELAY_MS = 450L
 private const val FALLBACK_MS = 2600L
 private const val REVIEW_COUNT = 10
 private const val HOME_TIMEOUT_MS = 3500L
 private const val SEARCH_TIMEOUT_MS = 6500L
 private const val CATEGORY_TIMEOUT_MS = 7000L
-private const val PRIMARY_WAIT_MS = 700L
+private const val PRIMARY_WAIT_MS = 250L
+private const val OPENING_POSTER_WAIT_MS = 350L
 private const val RELATED_TAG_COUNT = 3
 private const val MIN_TITLE_LETTERS = 8
 private const val RELATED_SEARCH_MS = 1300L
@@ -195,7 +196,16 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
                 if (visited.size == HOME_PAGES) visited.clear()
                 if (previousPage != null) visited.add(previousPage)
                 val unseen = (1..HOME_PAGES).filterNot(visited::contains).shuffled()
-                val order = unseen + visited.shuffled()
+                // Start a cold load with the site's first page. Later visits still rotate.
+                val order =
+                    if (previousPage == null) listOf(1) + unseen.filter { it != 1 }
+                    else unseen + visited.shuffled()
+                if (homeOrders[section.data] == null && cached != null) {
+                    val cards = homePosters.readyFirst(cached.cards)
+                    homeOrders[section.data] = listOf(cached.number) + order
+                    prefetchNextHome(section.data, order, cards)
+                    return@page cards.map(::homeResponse)
+                }
                 val previousCards =
                     cached?.cards.orEmpty().mapTo(hashSetOf()) { NoodleCatalogue.identity(it.url) }
                 val prepared = nextHomePages.remove(section.data)
@@ -216,6 +226,7 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
                                 val ordered = prepareHomeCards(listed, previousCards, section.data)
                                 number to ordered
                             }
+                        ?: cached?.let { it.number to it.cards }
                         ?: return@page emptyList()
 
                 val (shown, ordered) = chosen
@@ -252,6 +263,7 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
     private suspend fun prepareVisiblePosters(
         section: String,
         cards: List<VideoCard>,
+        opening: Boolean = false,
     ): List<VideoCard> {
         val ordered = homePosters.readyFirst(cards)
         if (ordered.take(NoodleHomePosters.LEADING_COVERS).all { homePosters.cached(it) != null })
@@ -263,7 +275,11 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
             }
         currentCoverJobs[section] = pending
         // Keep catalogue rendering independent of a stalled image CDN.
-        val wait = if (section == homemade) HOMEMADE_WAIT_MS else HOME_WAIT_MS
+        val wait = when {
+            opening -> OPENING_POSTER_WAIT_MS
+            section == homemade -> HOMEMADE_WAIT_MS
+            else -> HOME_WAIT_MS
+        }
         return withTimeoutOrNull(wait) { pending.await() } ?: homePosters.readyFirst(ordered)
     }
 
@@ -276,7 +292,7 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
             listed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
         val ordered = fresh + repeated
         // Cover preparation can finish in parallel, but only reviewed rows decide membership.
-        val covers = section?.let { async { prepareVisiblePosters(it, ordered) } }
+        val covers = section?.let { async { prepareVisiblePosters(it, ordered, opening = true) } }
         val reviewed = reviewHomeCards(ordered, REVIEW_MS)
         val prepared = covers?.await()?.associateBy { it.url } ?: return@coroutineScope reviewed
         reviewed.map { card ->
@@ -429,7 +445,7 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
         coroutineScope {
             suspend fun fetch(origin: String) =
                 RequestLimits.optional(CATEGORY_TIMEOUT_MS) {
-                    categoryCards(category, page, origin, home = true)
+                    categoryCards(category, page, origin, home = true).takeIf { it.isNotEmpty() }
                 }
 
             val preferred = preferredHomeOrigin
