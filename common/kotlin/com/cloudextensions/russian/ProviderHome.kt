@@ -12,6 +12,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 private const val HOME_LISTING_SLOTS = 5
+private const val POEBON_OPENING_SIZE = 8
+private const val EBALKA_LISTING_SLOTS = 8
 private const val HOME_CACHE_SIZE = 16
 private const val TUBE_QUEUE_MS = 9_000L
 private const val FETCH_MS = 3_000L
@@ -30,7 +32,8 @@ internal class ProviderHome(
     private val visible: (SearchResponse) -> Boolean,
 ) {
     private val homeListingPriority = HomeCatalogue.needsListingPriority(providerId)
-    private val homeListingSlots = Semaphore(HOME_LISTING_SLOTS)
+    private val homeListingSlots =
+        Semaphore(if (providerId == "Ebalka") EBALKA_LISTING_SLOTS else HOME_LISTING_SLOTS)
 
     private data class HomeKey(
         val origin: String,
@@ -148,13 +151,22 @@ internal class ProviderHome(
     val fastHome
         get() = fastDomashka || (source as? NoodlePosterSource)?.fastHomeCovers == true
 
+    val catalogueReview = providerId == "Poebon" || providerId == "SexStudentki"
     val fastReview = providerId == "TubeSafari" || providerId == "HurtSex"
 
     suspend fun standard(page: Int, request: MainPageRequest): HomePageResponse? {
         val lookAhead =
-            if (fastReview || fastDomashka || providerId == "Strip2") 0L else HOME_LOOKAHEAD_MS
-        return randomHome.page(page, request, providerId == "NoodleMagazine", lookAhead) { number ->
-            if (fastReview || fastDomashka)
+            if (fastReview || fastDomashka || catalogueReview || providerId == "Strip2") 0L
+            else HOME_LOOKAHEAD_MS
+        val openingSize = if (providerId == "Poebon") POEBON_OPENING_SIZE else null
+        return randomHome.page(
+            page,
+            request,
+            providerId == "NoodleMagazine",
+            lookAhead,
+            openingSize,
+        ) { number ->
+            if (fastReview || fastDomashka || catalogueReview)
                 Network.catalogue { source.getMainPage(number, request) }
             else source.getMainPage(number, request)
         }

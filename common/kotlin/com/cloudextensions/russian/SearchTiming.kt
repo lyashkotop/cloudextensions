@@ -77,11 +77,11 @@ internal class SearchTiming(
 
     fun canExpand(size: Int) = firstPage && size > 0 && (sparse == null || size > 2)
 
-    fun expand(): Long {
+    fun expand(size: Int): Long {
         fast = false
-        return minOf(reviewLimit, System.nanoTime() + FIRST_PAGE_EXTRA_MS * NS_PER_MS).also {
-            extra = it
-        }
+        // Leave slow overflow for the saved cursor once a full display page is ready.
+        val budget = if (size >= SEARCH_PAGE_SIZE) EXTRA_NS else FIRST_PAGE_EXTRA_MS * NS_PER_MS
+        return minOf(reviewLimit, System.nanoTime() + budget).also { extra = it }
     }
 
     fun coverDeadline(): Long =

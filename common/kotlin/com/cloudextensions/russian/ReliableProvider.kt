@@ -378,7 +378,10 @@ open class ReliableProvider(
         }
         val result =
             RequestLimits.optional(remainingMillis(deadline)) {
-                val permits = if (home && quickHomepage) homeReviewPermits else reviewPermits
+                val permits =
+                    if (home && (quickHomepage || this@ReliableProvider.home.catalogueReview))
+                        homeReviewPermits
+                    else reviewPermits
                 permits.withPermit {
                     cached()?.let {
                         return@withPermit it
@@ -651,7 +654,12 @@ open class ReliableProvider(
         deadline: Long,
         fastReview: Boolean,
     ): List<SearchResponse> {
-        val visible = cards(items, expandTitles = !requiresListingReview, warmPosters = !fastReview)
+        val visible =
+            cards(
+                items,
+                expandTitles = !requiresListingReview,
+                warmPosters = !fastReview && !home.catalogueReview,
+            )
         val checked =
             if (requiresListingReview) {
                 val reviewDeadline = deadline - HOME_RESERVE_NS
@@ -674,11 +682,17 @@ open class ReliableProvider(
                             reviewDeadline,
                             returnAfter = DEFAULT_BATCH,
                         )
+                    "Poebon",
+                    "SexStudentki" ->
+                        withContext(Network.CacheDetail) {
+                            Network.catalogue {
+                                reviewedCards(visible, reviewDeadline, home = true)
+                            }
+                        }
                     else -> reviewedCards(visible, reviewDeadline)
                 }
             } else visible
         rememberListing(checked)
-        prefetchCards(checked)
         ImagePrefetch.warm(checked, priority = true)
 
         return covers.withResolvedPosters(checked, home = true, missingOnly = fastReview)
@@ -960,13 +974,15 @@ open class ReliableProvider(
         }
         val originalTerms = (listOf(query) + forms).flatMap(TaxonomySearch::terms).toSet()
         val taxonomy = async { taxonomyResults(originalTerms, page, history, aliases) }
-        val search = matches.await()
+        // The translated category lookup depends on the translation and the original
+        // category cursors, but does not need to wait for either text search to finish.
         val feeds = taxonomy.await().toMutableList()
         val translated = companion.await()
         val translatedTerms = translated?.let(TaxonomySearch::terms).orEmpty() - originalTerms
         if (page == 1 && translatedTerms.isNotEmpty()) {
             feeds += taxonomyResults(translatedTerms, page, history, aliases, discoverMore = true)
         }
+        val search = matches.await()
         if (page == 1 && source is RussianProvider) {
             val redirected =
                 (listOfNotNull(query, translated) + forms).mapNotNull(source::redirectedTaxonomy)
@@ -1033,6 +1049,7 @@ open class ReliableProvider(
         onListing: (SearchResponseList, Boolean) -> Unit,
     ): FirstSearchBatch {
         val original = CompletableDeferred<SearchResponseList>()
+        val fullOriginal = CompletableDeferred<SearchResponseList>()
         val translated = CompletableDeferred<SearchResponseList>()
         val forwardListings = java.util.concurrent.atomic.AtomicBoolean(true)
         val combined =
@@ -1042,8 +1059,11 @@ open class ReliableProvider(
                     RequestLimits.required("Поиск", searchBudgetMs) {
                         combinedSearch(query, 1, branch) { listing, isOriginal ->
                             if (forwardListings.get()) onListing(listing, isOriginal)
-                            if (isOriginal) original.complete(listing)
-                            else if (listing.items.isNotEmpty()) translated.complete(listing)
+                            if (isOriginal) {
+                                original.complete(listing)
+                                if (listing.items.size >= SEARCH_PAGE_SIZE)
+                                    fullOriginal.complete(listing)
+                            } else if (listing.items.isNotEmpty()) translated.complete(listing)
                         }
                     }
                 CompletedFirstSearch(response, branch)
@@ -1055,10 +1075,10 @@ open class ReliableProvider(
             }
 
         try {
-            val full = withTimeoutOrNull(firstPageMergeMs) { combined.await() }
+            // Start checking a full native page while the other language is still loading.
             val batch =
-                if (full != null) FirstSearchBatch(mergeFirstSearch(history, full))
-                else firstReady(original)
+                withTimeoutOrNull(firstPageMergeMs) { firstReady(fullOriginal) }
+                    ?: firstReady(original)
             if (batch.complete) return batch
             val eligible =
                 batch.response.items
@@ -1220,6 +1240,7 @@ open class ReliableProvider(
         private val cards = mutableListOf<SearchResponse>()
         private val categories = hashSetOf<String>()
         private val checks = SearchCardChecks(timing, scope)
+        private var warmed = emptyList<SearchResponse>()
         private var refreshed: SearchResponseList? = null
         private val tube = providerId == "TubeBDSM"
 
@@ -1252,15 +1273,18 @@ open class ReliableProvider(
         private suspend fun finish(filtered: Boolean): SearchResponseList {
             checks.early.values.forEach { it.cancel() }
             if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
-            val matches = cards.filter { isListable(it.url) }
-            val related = checks.related(matches)
+            val matches = distinctListings(cards.filter { isListable(it.url) })
             rememberListing(matches, filtered)
-            if (!preferRussianSearch) prefetchCards(matches)
-            val prepared = posters(distinctListings(cards))
+            if (!preferRussianSearch && warmed != matches.take(DETAIL_SAMPLE))
+                prefetchCards(matches)
+            val related = checks.related(matches)
+            val prepared = posters(matches)
             checks.firstPhotos?.cancel()
             if (preferRussianSearch) prefetchCards(prepared)
             ImagePrefetch.warm(related)
-            val visible = distinctListings((prepared + related).filter { isListable(it.url) })
+            val visible =
+                if (related.isEmpty()) prepared.filter { isListable(it.url) }
+                else distinctListings((prepared + related).filter { isListable(it.url) })
             val response = newSearchResponseList(visible, cursor.hasNext)
             val sameFilter = filtered == contentFilterEnabled
             history.save(page, cursor.saved(response), sameFilter, ::listingKeys)
@@ -1396,7 +1420,10 @@ open class ReliableProvider(
             refreshed = null
             return when {
                 full != null -> FirstSearchBatch(full)
-                timing.fast && timing.review == null ->
+                timing.review == null &&
+                    timing.firstPage &&
+                    cursor.complete &&
+                    (timing.fast || (providerId != null && !preferRussianSearch)) ->
                     firstSearchBatch(query, history, checks::prepare)
                 else -> null
             }
@@ -1413,7 +1440,14 @@ open class ReliableProvider(
             }
 
         private suspend fun expand(): Boolean {
-            val deadline = timing.expand()
+            val deadline = timing.expand(cards.size)
+            // Overlap the same opening work with the optional tail, after filtering.
+            // Category-only hits can move behind direct results, so wait for their final order.
+            if (!preferRussianSearch && categories.isEmpty() && cards.size >= timing.minimum) {
+                val snapshot = cards.toList()
+                rememberListing(snapshot)
+                if (prefetchCards(snapshot)) warmed = snapshot.take(DETAIL_SAMPLE)
+            }
             val hasTime = remainingMillis(deadline) > 0
             if (!hasTime || cursor.complete) return hasTime
             val full = finishFirstSearch(history, deadline)
@@ -1600,11 +1634,11 @@ open class ReliableProvider(
         }
     }
 
-    private fun prefetchCards(cards: List<SearchResponse>) {
-        if (providerId == null || cards.isEmpty() || !cardBatch.tryAcquire()) return
+    private fun prefetchCards(cards: List<SearchResponse>): Boolean {
+        if (providerId == null || cards.isEmpty() || !cardBatch.tryAcquire()) return false
         if (!cardPrefetchSlots.tryAcquire()) {
             cardBatch.release()
-            return
+            return false
         }
         detailPrefetch.launch {
             try {
@@ -1638,6 +1672,7 @@ open class ReliableProvider(
                 cardBatch.release()
             }
         }
+        return true
     }
 
     override suspend fun load(url: String): LoadResponse =

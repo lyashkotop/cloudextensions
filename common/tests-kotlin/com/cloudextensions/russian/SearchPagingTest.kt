@@ -663,6 +663,7 @@ internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
 }
 
 internal fun testHomeCategoriesAndFirstPage() = runBlocking {
+    testSplitHomeCursor()
     val calls = mutableListOf<Pair<String, Int>>()
     val source =
         object : MainAPI(), SearchPolicy {
@@ -782,4 +783,38 @@ private fun testLiteralCatalogueFallback() {
         SearchListingEvidence.literalCatalogueResult(listing, spec, request.url, "qxzv947pkn") ==
             null
     )
+}
+
+private suspend fun testSplitHomeCursor() {
+    val requests = mutableListOf<Int>()
+    val source =
+        object : MainAPI() {
+            override var mainUrl = "https://split.example"
+
+            override suspend fun load(url: String) =
+                newMovieLoadResponse("Video", url, TvType.NSFW, url)
+
+            override suspend fun getMainPage(
+                page: Int,
+                request: MainPageRequest,
+            ): HomePageResponse {
+                requests += page
+                val ids = if (page == 1) 1..FINAL_ID else FINAL_ID + 1..PAGE_SIZE
+                val cards =
+                    ids.map { newMovieSearchResponse("Video $it", "$mainUrl/$it", TvType.NSFW) }
+                return newHomePageResponse(request.name, cards, page == 1)
+            }
+        }
+    val plugin = ReliableProvider(source, "Poebon")
+    val request = MainPageRequest("Latest", "/", false)
+    val opening = plugin.getMainPage(1, request)!!
+    val tail = plugin.getMainPage(2, request)!!
+    check(opening.hasNext && tail.hasNext && requests == listOf(1))
+    val next = plugin.getMainPage(3, request)!!
+    check(!next.hasNext && requests == listOf(1, 2))
+    val ids =
+        listOf(opening, tail, next)
+            .flatMap { it.items.single().list }
+            .map { it.url.substringAfterLast('/').toInt() }
+    check(ids.sorted() == (1..PAGE_SIZE).toList())
 }

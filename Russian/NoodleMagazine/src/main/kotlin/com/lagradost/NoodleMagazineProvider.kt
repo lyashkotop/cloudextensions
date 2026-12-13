@@ -62,8 +62,8 @@ private const val COVER_DELAY_MS = 700L
 private const val COVER_BATCH_SIZE = 8
 private const val BATCH_PAUSE_MS = 550L
 private const val PREPARE_TIMEOUT_MS = 5000L
-private const val HOMEMADE_WAIT_MS = 2300L
-private const val HOME_WAIT_MS = 1700L
+private const val HOMEMADE_WAIT_MS = 1100L
+private const val HOME_WAIT_MS = 900L
 private const val REVIEW_MS = 750L
 private const val NEXT_DELAY_MS = 900L
 private const val NEXT_TIMEOUT_MS = 7500L
@@ -213,15 +213,13 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
                                 previousCards,
                             )
                             ?.let { (number, listed) ->
-                                val ordered = prepareHomeCards(listed, previousCards)
+                                val ordered = prepareHomeCards(listed, previousCards, section.data)
                                 number to ordered
                             }
                         ?: return@page emptyList()
 
                 val (shown, ordered) = chosen
-                val cards =
-                    if (prefetched == null) prepareVisiblePosters(section.data, ordered)
-                    else homePosters.readyFirst(ordered)
+                val cards = homePosters.readyFirst(ordered)
                 visited.add(shown)
                 homeOrders[section.data] = listOf(shown) + order.filter { it != shown }
                 homeCache?.write(section.data, shown, cards)
@@ -272,11 +270,19 @@ class NoodleMagazineProvider(cacheDirectory: File?) :
     private suspend fun prepareHomeCards(
         listed: List<VideoCard>,
         previous: Set<String>,
-    ): List<VideoCard> {
-        val reviewed = reviewHomeCards(listed, REVIEW_MS)
+        section: String? = null,
+    ): List<VideoCard> = coroutineScope {
         val (fresh, repeated) =
-            reviewed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
-        return fresh + repeated
+            listed.shuffled().partition { NoodleCatalogue.identity(it.url) !in previous }
+        val ordered = fresh + repeated
+        // Cover preparation can finish in parallel, but only reviewed rows decide membership.
+        val covers = section?.let { async { prepareVisiblePosters(it, ordered) } }
+        val reviewed = reviewHomeCards(ordered, REVIEW_MS)
+        val prepared = covers?.await()?.associateBy { it.url } ?: return@coroutineScope reviewed
+        reviewed.map { card ->
+            val poster = prepared[card.url]?.poster
+            if (poster != null && poster != card.poster) card.copy(poster = poster) else card
+        }
     }
 
     private fun prefetchNextHome(section: String, unseen: List<Int>, current: List<VideoCard>) {

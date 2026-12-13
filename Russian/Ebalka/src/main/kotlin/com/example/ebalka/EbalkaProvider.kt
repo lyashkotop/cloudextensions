@@ -76,12 +76,12 @@ private const val MIN_COVER_BYTES = 512
 private const val WEBP_MARKER_OFFSET = 8
 private const val WEBP_MARKER_LENGTH = 4
 private const val NANOS_PER_MS = 1_000_000L
-private const val ROW_COVER_CONCURRENCY = 5
+private const val LEADING_COVERS = 3
 private const val COVER_REQUEST_MS = 1_500L
 private const val MAX_CACHED_COVERS = 500
 private const val HOME_LISTING_MS = 5_200L
 private const val HOME_TOTAL_NS = 5_600_000_000L
-private const val COVER_BUDGET_NS = 2_800_000_000L
+private const val COVER_BUDGET_NS = 950_000_000L
 private const val MAX_SNAPSHOT_BYTES = 262_144
 private const val SNAPSHOT_CARD_LIMIT = 24
 private const val LIST_TRANSLATION_MS = 900L
@@ -571,14 +571,12 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val accepted = java.util.concurrent.ConcurrentHashMap<String, SearchResponse>()
         RequestLimits.optional(((deadline - System.nanoTime()) / NANOS_PER_MS).coerceAtLeast(1)) {
             coroutineScope {
-                val rowSlots = Semaphore(ROW_COVER_CONCURRENCY)
-                cards.map { card ->
+                // Only the visible covers compete with category requests during startup.
+                cards.take(LEADING_COVERS).map { card ->
                     async {
-                        rowSlots.withPermit {
-                            coverSlots.withPermit {
-                                RequestLimits.optional(COVER_REQUEST_MS) { homeCover(card) }
-                                    ?.let { accepted[card.url] = it }
-                            }
+                        coverSlots.withPermit {
+                            RequestLimits.optional(COVER_REQUEST_MS) { homeCover(card) }
+                                ?.let { accepted[card.url] = it }
                         }
                     }
                 }.awaitAll()
@@ -603,8 +601,16 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         val result = RequestLimits.optional(HOME_LISTING_MS) { super.getMainPage(page, request) }
         val deadline = minOf(started + HOME_TOTAL_NS, System.nanoTime() + COVER_BUDGET_NS)
         val rows = result?.items.orEmpty().mapNotNull { row ->
-            val visible = withHomeCovers(row.list, deadline)
-            if (visible.isEmpty()) null else row.copy(list = localizeListing(visible))
+            coroutineScope {
+                val localized = async { localizeListing(row.list).associateBy { it.url } }
+                val visible = withHomeCovers(row.list, deadline)
+                val titles = localized.await()
+                if (visible.isEmpty()) null else row.copy(list = visible.map { card ->
+                    val title = titles[card.url]?.name
+                    if (card is MovieSearchResponse && title != null && title != card.name)
+                        card.copy(name = title) else card
+                })
+            }
         }
         if (page == 1 && spec.sections.any { it.path == request.data }) {
             val file = ImagePrefetch.cacheDirectory()?.let { File(it, "ebalka-home/${request.data.hashCode()}.json") }

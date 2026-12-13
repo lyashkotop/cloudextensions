@@ -136,6 +136,7 @@ internal object SearchPosters {
         val headers = card.posterHeaders.orEmpty()
         return when {
             url.startsWith("file:") -> localPosterExists(url)
+            PosterRequests.confirmed(url, headers) -> true
             Metadata.imageUrl(card.url, url) == null -> false
             PosterRequests.knownUnavailable(url, headers) -> false
             decode &&

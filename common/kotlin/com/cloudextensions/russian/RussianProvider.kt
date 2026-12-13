@@ -131,7 +131,8 @@ open class RussianProvider(val spec: SiteSpec) : MainAPI(), SearchPolicy, Search
         val document = page(route)
         val cards = Metadata.cards(document, spec)
         val deduplicatePages = spec.id in setOf("TubeBDSM", "HcBDSMX", "Pervertium")
-        val fingerprint = cards.flatMap { Metadata.catalogueKeys(spec.id, it.url) }.toSet()
+        val keys = cards.map { Metadata.catalogueKeys(spec.id, it.url) }
+        val fingerprint = keys.flatten().toSet()
         val (repeats, earlierCards) =
             synchronized(homeFingerprints) {
                 val previous = homeFingerprints[request.data to (page - 1)]
@@ -154,10 +155,8 @@ open class RussianProvider(val spec: SiteSpec) : MainAPI(), SearchPolicy, Search
         else homeCursors.remove("${request.data}:${page+1}")
         val fresh =
             if (repeats) emptyList()
-            else
-                cards.filterNot { card ->
-                    Metadata.catalogueKeys(spec.id, card.url).any(earlierCards::contains)
-                }
+            else if (earlierCards.isEmpty()) cards
+            else cards.filterIndexed { index, _ -> keys[index].none(earlierCards::contains) }
         return newHomePageResponse(
             HomePageList(request.name, fresh.map(::response), true),
             next != null,

@@ -33,6 +33,7 @@ internal class RandomHome(
 
     private class Feed {
         val mutex = Mutex()
+        var splitOpening = false
         val pages = BoundedMap<Int, HomePageResponse>(CACHED_PAGES)
     }
 
@@ -43,6 +44,7 @@ internal class RandomHome(
         request: MainPageRequest,
         alreadyRandom: Boolean,
         lookAheadMillis: Long,
+        openingSize: Int? = null,
         fetch: suspend (Int) -> HomePageResponse?,
     ): HomePageResponse? {
         val feed = synchronized(feeds) { feeds.getOrPut(request.name to request.data) { Feed() } }
@@ -51,7 +53,8 @@ internal class RandomHome(
                 feed.pages[number]?.let {
                     return@withLock it
                 }
-                return@withLock fetch(number)?.let { response ->
+                val sourcePage = if (feed.splitOpening) number - 1 else number
+                return@withLock fetch(sourcePage)?.let { response ->
                     val rows =
                         response.items.map { row ->
                             val seen =
@@ -71,6 +74,7 @@ internal class RandomHome(
             }
 
             val first = fetch(1) ?: return@withLock null
+            feed.splitOpening = false
             if (alreadyRandom) {
                 feed.pages.clear()
                 return@withLock newHomePageResponse(
@@ -122,6 +126,15 @@ internal class RandomHome(
                 }
 
             feed.pages.clear()
+            // A costly detail check runs per card. Save the rest of the first native
+            // page as the next CloudStream page, without skipping the native cursor.
+            if (openingSize != null && second == null && rows.any { it.list.size > openingSize }) {
+                feed.splitOpening = true
+                val tail = rows.map { it.copy(list = it.list.drop(openingSize)) }
+                feed.pages[2] = newHomePageResponse(tail, first.hasNext)
+                val opening = rows.map { it.copy(list = it.list.take(openingSize)) }
+                return@withLock newHomePageResponse(opening, true).also { feed.pages[1] = it }
+            }
             if (second != null && deferred.any { it.list.isNotEmpty() }) {
                 feed.pages[2] = newHomePageResponse(deferred, second.hasNext)
             }
