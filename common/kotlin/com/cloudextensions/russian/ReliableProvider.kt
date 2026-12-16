@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.utils.Qualities
 import java.io.File
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -138,6 +140,7 @@ private const val HOME_REVIEW_BATCH_SIZE = 3
 const val RECOMMENDATION_LIMIT = 12
 private const val RECOMMENDATION_REVIEW_MS = 3_500L
 private val cardPrefetchSlots = Semaphore(2)
+private val activeFirstSearches = AtomicInteger()
 
 /** UI request bounds and one real preview shared by the search and detail response. */
 open class ReliableProvider(
@@ -362,6 +365,10 @@ open class ReliableProvider(
 
     private val homeReviewPermits = Semaphore(HOME_REVIEW_SLOTS)
 
+    private class ReviewGate(val mutex: Mutex = Mutex(), var users: Int = 1)
+
+    private val reviewGates = ConcurrentHashMap<Pair<CardKey, Boolean>, ReviewGate>()
+
     private suspend fun review(
         card: SearchResponse,
         deadline: Long,
@@ -377,6 +384,30 @@ open class ReliableProvider(
         cached()?.let {
             return it
         }
+        // Homepage metadata can be less strict, so it uses a separate gate.
+        val gateKey = key to home
+        val gate = reviewGates.compute(gateKey) { _, pending ->
+            pending?.also { it.users++ } ?: ReviewGate()
+        }!!
+        return try {
+            RequestLimits.optional(remainingMillis(deadline)) {
+                gate.mutex.withLock {
+                    cached() ?: fetchReview(card, key, deadline, home)
+                }
+            }
+        } finally {
+            reviewGates.computeIfPresent(gateKey) { _, pending ->
+                pending.takeIf { --it.users > 0 }
+            }
+        }
+    }
+
+    private suspend fun fetchReview(
+        card: SearchResponse,
+        key: CardKey,
+        deadline: Long,
+        home: Boolean,
+    ): Review? {
         val result =
             RequestLimits.optional(remainingMillis(deadline)) {
                 val permits =
@@ -384,9 +415,6 @@ open class ReliableProvider(
                         homeReviewPermits
                     else reviewPermits
                 permits.withPermit {
-                    cached()?.let {
-                        return@withPermit it
-                    }
                     val budget = minOf(CARD_REVIEW_MS, remainingMillis(deadline))
                     RequestLimits.optional(budget) {
                         try {
@@ -1169,6 +1197,17 @@ open class ReliableProvider(
     override suspend fun search(query: String, page: Int): SearchResponseList {
         if (page < 1 || !accepts(query, emptyList()))
             return newSearchResponseList(emptyList(), false)
+        if (page == 1) activeFirstSearches.incrementAndGet()
+        val result = try {
+            searchListing(query, page)
+        } finally {
+            if (page == 1) activeFirstSearches.decrementAndGet()
+        }
+        prefetchCards(result.items)
+        return result
+    }
+
+    private suspend fun searchListing(query: String, page: Int): SearchResponseList {
         val cacheKey = SearchCacheKey(Metadata.clean(query), contentFilterEnabled)
         val history =
             synchronized(searchHistory) {
@@ -1277,8 +1316,6 @@ open class ReliableProvider(
             if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
             val matches = distinctListings(cards.filter { isListable(it.url) })
             rememberListing(matches, filtered)
-            if (!preferRussianSearch && warmed.take(DETAIL_SAMPLE) != matches.take(DETAIL_SAMPLE))
-                prefetchCards(matches)
             val related = checks.related(matches)
             val preview = pendingPosters
             val prepared =
@@ -1289,7 +1326,6 @@ open class ReliableProvider(
                     posters(matches)
                 }
             checks.firstPhotos?.cancel()
-            if (preferRussianSearch) prefetchCards(prepared)
             ImagePrefetch.warm(related)
             val visible =
                 if (related.isEmpty()) prepared.filter { isListable(it.url) }
@@ -1305,7 +1341,6 @@ open class ReliableProvider(
             val fresh = distinctListings(items.filter(::visibleCard))
             val visible = posters(fresh, items.size)
             rememberListing(visible)
-            prefetchCards(visible)
             val response = newSearchResponseList(visible, saved.response.hasNext)
             if (preferRussianSearch) history.pages[page] = saved.copy(response = response)
             return response
@@ -1470,17 +1505,11 @@ open class ReliableProvider(
 
         private suspend fun expand(): Boolean {
             val deadline = timing.expand(cards.size)
-            // Overlap the same opening work with the optional tail, after filtering.
-            // Category-only hits can move behind direct results, so wait for their final order.
             if (!preferRussianSearch && categories.isEmpty() && cards.size >= timing.minimum) {
                 val snapshot = cards.toList()
-                rememberListing(snapshot)
-                if (prefetchCards(snapshot)) {
+                if (slowMetadata || snapshot.size >= SearchPosters.CANDIDATES) {
                     warmed = snapshot
-                    if (slowMetadata || snapshot.size >= SearchPosters.CANDIDATES) {
-                        // Overlap cover loading with pagination once the cover candidates are known.
-                        pendingPosters = checks.scope.async { posters(snapshot) }
-                    }
+                    pendingPosters = checks.scope.async { posters(snapshot) }
                 }
             }
             val hasTime = remainingMillis(deadline) > 0
@@ -1675,7 +1704,8 @@ open class ReliableProvider(
     }
 
     private fun prefetchCards(cards: List<SearchResponse>): Boolean {
-        if (providerId == null || cards.isEmpty() || !cardBatch.tryAcquire()) return false
+        if (providerId == null || cards.isEmpty() || activeFirstSearches.get() > 0) return false
+        if (!cardBatch.tryAcquire()) return false
         if (!cardPrefetchSlots.tryAcquire()) {
             cardBatch.release()
             return false
@@ -1690,8 +1720,11 @@ open class ReliableProvider(
                             async(start = CoroutineStart.UNDISPATCHED) {
                                 workers.withPermit {
                                     val key = CardKey(card.url, contentFilterEnabled)
-                                    if (cachedCard(key) != null || !isListable(card.url))
-                                        return@withPermit
+                                    if (
+                                        activeFirstSearches.get() > 0 ||
+                                            cachedCard(key) != null ||
+                                            !isListable(card.url)
+                                    ) return@withPermit
                                     val ready = CompletableDeferred<Unit>()
                                     preparing[key] = ready
                                     try {

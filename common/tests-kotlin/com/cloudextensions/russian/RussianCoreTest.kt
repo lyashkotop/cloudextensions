@@ -22,6 +22,7 @@ fun main(args: Array<String>) {
     testSearchPaging()
     testSparseProviderFillsFromNextSourcePage()
     testStrictSearchSkipsUnverifiedCards()
+    testConcurrentSearchReviews()
     testHomeCategoriesAndFirstPage()
     testSearchPageWindow()
     testSmallSearchCache()

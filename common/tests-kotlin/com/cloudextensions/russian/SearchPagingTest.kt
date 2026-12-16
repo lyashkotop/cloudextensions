@@ -13,7 +13,9 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -609,6 +611,37 @@ internal fun testSparseProviderFillsFromNextSourcePage() = runBlocking {
     } finally {
         poster.delete()
     }
+}
+
+internal fun testConcurrentSearchReviews() = runBlocking {
+    val lookups = AtomicInteger()
+    val listingReady = CompletableDeferred<Unit>()
+    val bothListed = AtomicInteger()
+    val origin = "https://shared-review.example"
+    val source = object : MainAPI(), SearchPolicy {
+        override val translateQueries = false
+        override val requiresSearchReview = true
+
+        override suspend fun search(query: String, page: Int): SearchResponseList {
+            if (bothListed.incrementAndGet() == 2) listingReady.complete(Unit)
+            return newSearchResponseList(
+                listOf(newMovieSearchResponse("Shared card", "$origin/video/1", TvType.NSFW) {}),
+                false,
+            )
+        }
+
+        override suspend fun load(url: String): LoadResponse {
+            lookups.incrementAndGet()
+            listingReady.await()
+            delay(POSTER_DELAY_MS)
+            return newMovieLoadResponse("Shared card", url, TvType.NSFW, url)
+        }
+    }
+    val provider = ReliableProvider(source)
+    val first = async { provider.search("first", 1) }
+    val second = async { provider.search("second", 1) }
+    check(first.await().items.single().url == second.await().items.single().url)
+    check(lookups.get() == 1) { "Concurrent searches repeated the same card review" }
 }
 
 internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
