@@ -73,45 +73,59 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
     return report
 
 
-def summary(report):
-    if report.get('searchOnly'):
-        lines = ['## CloudStream search check', '',
-                 '| Source | Search | First page | Search time (ms) | Covers | Page 2 | Empty query |',
-                 '| --- | --- | --- | --- | --- | --- | --- |']
-        for site in report['providers']:
-            checks = site['checks']
-            search = checks.get('search', {})
-            covers = [sample['checks'].get('listing_cover') for sample in site['samples']]
-            lines.append('| ' + ' | '.join([
-                site['provider'], format_status(search) if search else site['status'],
-                str(search.get('count', '—')), str(search.get('ms', '—')),
-                f"{sum(cover is not None and cover['status'] == 'ok' for cover in covers)}/{len(covers)}",
-                format_status(checks.get('next_page')), format_status(checks.get('empty_search')),
-            ]) + ' |')
-        return '\n'.join(lines) + '\n'
-    lines = [
-        '## CloudStream source check', '',
-        'JVM SDK probes check HTTP responses and file signatures. A sample requiring Android WebView is marked accordingly.',
-        f"Up to {report.get('sampleLimit', 2)} distinct cards per source. Filtered cards are skipped for playback.", '',
-        '| Source | ' + ' | '.join(STAGES.values()) + ' |',
-        '| ' + ' | '.join(['---'] * (len(STAGES) + 1)) + ' |',
-    ]
-    for site in report['providers']:
-        checks = []
-        for stage in STAGES:
-            rows = [site['checks'][stage]] if stage in site['checks'] else [
-                sample['checks'].get(stage) for sample in site['samples']
-            ]
-            checks.append(' / '.join(format_status(row) for row in rows) or '—')
-        lines.append('| ' + ' | '.join([site['provider'], *checks]) + ' |')
-    return '\n'.join(lines) + '\n'
-
-
 def format_status(check):
     if not check:
         return '—'
     status = check['status'].replace('_', ' ')
-    return status if check.get('http') is None else f"{status} ({check['http']})"
+    if check.get('http') is not None:
+        status += f" ({check['http']})"
+    if 'count' in check:
+        status += f" ×{check['count']}"
+    if check.get('local'):
+        status += ' (local)'
+    timed = check['stage'] not in ('tags', 'recommendations')
+    if timed and 'ms' in check and check['status'] not in ('not_applicable', 'no_sample'):
+        status += f" · {check['ms']} ms"
+    return status
+
+
+def summary(report):
+    search_only = report.get('searchOnly')
+    stages = {
+        'search': 'Search', 'repeat_search': 'Repeat', 'listing_cover': 'Listing image',
+        'next_page': 'Page 2', 'empty_search': 'No-match test',
+    } if search_only else STAGES
+    lines = [
+        '## CloudStream ' + ('search' if search_only else 'source') + ' check', '',
+        f"Checked at {report['checkedAt']} · {len(report['providers'])} sources",
+        'JVM checks only. × shows counts. Samples are separated by / and — means no measurement.', '',
+    ]
+    issues = []
+    table = [
+        '| Source | ' + ' | '.join(stages.values()) + ' |',
+        '| ' + ' | '.join(['---'] * (len(stages) + 1)) + ' |',
+    ]
+    for site in report['providers']:
+        cells = [site['provider']]
+        failures = []
+        if site['status'] != 'complete':
+            failures.append('Probe ' + site['status'].replace('_', ' '))
+        for stage, label in {'registration': 'Registration', **stages}.items():
+            rows = [site['checks'][stage]] if stage in site['checks'] else [
+                sample['checks'].get(stage) for sample in site['samples']
+            ]
+            if stage != 'registration':
+                cells.append(' / '.join(format_status(row) for row in rows) or '—')
+            for row in rows:
+                if row and row['status'] not in ('ok', 'not_applicable'):
+                    sample = f" #{row['sample']}" if 'sample' in row else ''
+                    failures.append(f'{label}{sample} {format_status(row)}')
+        if failures:
+            issues.append(f"- **{site['provider']}** " + ', '.join(failures))
+        table.append('| ' + ' | '.join(cells) + ' |')
+    if issues:
+        lines.extend([f'### Sources with warnings or failures ({len(issues)})', '', *issues, ''])
+    return '\n'.join(lines + table) + '\n'
 
 
 def main():

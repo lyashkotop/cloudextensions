@@ -25,6 +25,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.Request
+import okio.ByteString
+import okio.buffer
+import okio.source
 import org.json.JSONObject
 
 private const val CAUSE_LIMIT = 5
@@ -173,27 +176,42 @@ private fun bytes(
         val body = response.body?.source() ?: throw CheckFailure("empty", response.code)
         body.request(PREFIX_BYTES)
         val prefix = body.buffer.readByteString(minOf(PREFIX_BYTES, body.buffer.size))
-        val hex = prefix.hex()
-        val text = prefix.utf8().trimStart()
-        val valid =
-            if (media) {
-                text.startsWith("#EXTM3U") ||
-                    text.startsWith("<MPD") ||
-                    "<MPD " in text ||
-                    hex.drop(TYPE_HEX_OFFSET).startsWith("66747970") ||
-                    hex.startsWith("1a45dfa3") ||
-                    hex.startsWith("464c56") ||
-                    hex.startsWith("000001ba")
-            } else {
-                hex.startsWith("ffd8ff") ||
-                    hex.startsWith("89504e470d0a1a0a") ||
-                    text.startsWith("GIF8") ||
-                    (text.startsWith("RIFF") && text.drop(WEBP_OFFSET).startsWith("WEBP")) ||
-                    hex.drop(TYPE_HEX_OFFSET).startsWith("66747970617669")
-            }
-        if (!valid) throw CheckFailure("unexpected_payload", response.code)
+        if (!validPayload(prefix, media)) throw CheckFailure("unexpected_payload", response.code)
         response.code
     }
+}
+
+private fun validPayload(prefix: ByteString, media: Boolean): Boolean {
+    val hex = prefix.hex()
+    val text = prefix.utf8().trimStart()
+    return if (media) {
+        text.startsWith("#EXTM3U") ||
+            text.startsWith("<MPD") ||
+            "<MPD " in text ||
+            hex.drop(TYPE_HEX_OFFSET).startsWith("66747970") ||
+            hex.startsWith("1a45dfa3") ||
+            hex.startsWith("464c56") ||
+            hex.startsWith("000001ba")
+    } else {
+        hex.startsWith("ffd8ff") ||
+            hex.startsWith("89504e470d0a1a0a") ||
+            text.startsWith("GIF8") ||
+            (text.startsWith("RIFF") && text.drop(WEBP_OFFSET).startsWith("WEBP")) ||
+            hex.drop(TYPE_HEX_OFFSET).startsWith("66747970617669")
+    }
+}
+
+private fun cover(url: String?, headers: Map<String, String>): Map<String, Any> {
+    if (url.isNullOrBlank()) throw CheckFailure("missing")
+    if (!url.startsWith("file:")) return mapOf("http" to bytes(url, headers, media = false))
+    val file = java.io.File(java.net.URI(url))
+    if (!file.isFile) throw CheckFailure("missing")
+    file.source().buffer().use { body ->
+        body.request(PREFIX_BYTES)
+        val prefix = body.buffer.readByteString(minOf(PREFIX_BYTES, body.buffer.size))
+        if (!validPayload(prefix, media = false)) throw CheckFailure("unexpected_payload")
+    }
+    return mapOf("local" to true)
 }
 
 private fun cardFields(cards: List<SearchResponse>) =
@@ -216,14 +234,8 @@ private suspend fun smokeSearch(api: MainAPI, query: String) {
                     leading
                         .map { (index, card) ->
                             async(Dispatchers.IO) {
-                                stage("listing_cover", COVER_MS, sample = index + 1) {
-                                    val image =
-                                        card.posterUrl?.takeIf(String::isNotBlank)
-                                            ?: throw CheckFailure("missing")
-                                    if (image.startsWith("file:")) {
-                                        if (!java.io.File(java.net.URI(image)).isFile)
-                                            throw CheckFailure("missing")
-                                    } else bytes(image, card.posterHeaders.orEmpty(), media = false)
+                                stage("listing_cover", COVER_MS, { it }, sample = index + 1) {
+                                    cover(card.posterUrl, card.posterHeaders.orEmpty())
                                 }
                             }
                         }
@@ -326,9 +338,8 @@ fun main(args: Array<String>) {
 }
 
 private suspend fun inspectSample(api: MainAPI, sample: SearchResponse, number: Int) {
-    stage("listing_cover", COVER_MS, { mapOf("http" to it) }, sample = number) {
-        val url = sample.posterUrl ?: throw CheckFailure("missing")
-        bytes(url, sample.posterHeaders.orEmpty(), media = false)
+    stage("listing_cover", COVER_MS, { it }, sample = number) {
+        cover(sample.posterUrl, sample.posterHeaders.orEmpty())
     }
     val detail =
         stage("detail", STAGE_MS, sample = number) {
@@ -352,9 +363,8 @@ private suspend fun inspectSample(api: MainAPI, sample: SearchResponse, number: 
         fields = mapOf("count" to similar.size),
         sample = number,
     )
-    stage("detail_cover", COVER_MS, { mapOf("http" to it) }, sample = number) {
-        val url = detail.posterUrl ?: throw CheckFailure("missing")
-        bytes(url, (detail as? MovieLoadResponse)?.posterHeaders.orEmpty(), media = false)
+    stage("detail_cover", COVER_MS, { it }, sample = number) {
+        cover(detail.posterUrl, (detail as? MovieLoadResponse)?.posterHeaders.orEmpty())
     }
     if (
         unsuitableSample.containsMatchIn(

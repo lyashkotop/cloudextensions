@@ -63,7 +63,6 @@ private const val FINAL_ID = 12
 private const val REVIEW_TOTAL = 12
 private const val BLOCKED_ID = 10
 private const val MISSING_ID = 11
-private const val VISIBLE_COUNT = 10
 private const val STRIP_VISIBLE = 9
 private const val HOME_CARD_COUNT = 3
 private const val MIN_CATEGORIES = 10
@@ -640,14 +639,16 @@ internal fun testStrictSearchSkipsUnverifiedCards() = runBlocking {
             }
         }
     try {
-        val api = ReliableProvider(source, "Xnxx")
-        val first = api.search("videos", 1)
-        val second = if (first.hasNext) api.search("videos", 2).items else emptyList()
-        val ids = (first.items + second).map { it.url.substringAfterLast('/').toInt() }
-        check(ids.toSet() == (1..REVIEW_TOTAL).filterNot { it in BLOCKED_ID..MISSING_ID }.toSet()) {
-            "Unexpected strict search results: $ids"
+        val expected = (1..REVIEW_TOTAL).filterNot { it in BLOCKED_ID..MISSING_ID }
+        for (provider in listOf("Xnxx", "TubeSafari")) {
+            val api = ReliableProvider(source, provider)
+            val first = api.search("videos", 1)
+            val second = if (first.hasNext) api.search("videos", 2).items else emptyList()
+            val items = first.items + second
+            val ids = items.map { it.url.substringAfterLast('/').toInt() }
+            check(ids.sorted() == expected) { "$provider unexpected strict search results: $ids" }
+            check(items.all { it.posterUrl == poster.toURI().toString() })
         }
-        check(ids.size == VISIBLE_COUNT)
 
         val strip2 = ReliableProvider(source, "Strip2")
         val stripFirst = strip2.search("videos", 1)

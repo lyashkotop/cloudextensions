@@ -99,7 +99,6 @@ private val higherReviewConcurrency =
         "HurtSex",
         "PornVideos",
         "RoughXXXTube",
-        "Strip2",
         "ThisVid",
         "TubeBDSM",
         "TubeSafari",
@@ -344,10 +343,12 @@ open class ReliableProvider(
         java.util.Collections.synchronizedMap(
             BoundedMap<CardKey, Pair<Long, Review>>(REVIEW_CACHE_SIZE)
         )
+    private val slowMetadata = providerId == "Strip2" || providerId == "TubeSafari"
     private val reviewPermits =
         Semaphore(
             when {
-                providerId in setOf("TubeBDSM", "NoodleMagazine", "Ebalka") -> MAX_REVIEW_SLOTS
+                providerId in setOf("Strip2", "TubeBDSM", "NoodleMagazine", "Ebalka") ->
+                    MAX_REVIEW_SLOTS
                 providerId in higherReviewConcurrency -> HIGH_REVIEW_SLOTS
                 requiresSearchReview || requiresListingReview -> STANDARD_REVIEW_SLOTS
                 else -> DEFAULT_REVIEW_SLOTS
@@ -1240,6 +1241,7 @@ open class ReliableProvider(
         private val cards = mutableListOf<SearchResponse>()
         private val categories = hashSetOf<String>()
         private val checks = SearchCardChecks(timing, scope)
+        private var pendingPosters: Deferred<List<SearchResponse>>? = null
         private var warmed = emptyList<SearchResponse>()
         private var refreshed: SearchResponseList? = null
         private val tube = providerId == "TubeBDSM"
@@ -1275,10 +1277,17 @@ open class ReliableProvider(
             if (categories.isNotEmpty()) cards.sortBy { searchKey(it) in categories }
             val matches = distinctListings(cards.filter { isListable(it.url) })
             rememberListing(matches, filtered)
-            if (!preferRussianSearch && warmed != matches.take(DETAIL_SAMPLE))
+            if (!preferRussianSearch && warmed.take(DETAIL_SAMPLE) != matches.take(DETAIL_SAMPLE))
                 prefetchCards(matches)
             val related = checks.related(matches)
-            val prepared = posters(matches)
+            val preview = pendingPosters
+            val prepared =
+                if (preview != null && matches.take(warmed.size) == warmed) {
+                    preview.await() + matches.drop(warmed.size).map(covers::cachedSearchPoster)
+                } else {
+                    preview?.cancel()
+                    posters(matches)
+                }
             checks.firstPhotos?.cancel()
             if (preferRussianSearch) prefetchCards(prepared)
             ImagePrefetch.warm(related)
@@ -1366,6 +1375,26 @@ open class ReliableProvider(
                 if (key in candidates.categoryKeys) categories += key
                 seen.addAll(listingKeys(card))
             }
+            // If partner checks exhausted the page budget, give fresh results one chance.
+            // Keep unverified retries behind them and keep the original overall search limit.
+            if (
+                providerId == "TubeSafari" && page > 1 && cards.isEmpty() &&
+                    remainingMillis(reviewUntil) <= 0 && timing.review != timing.reviewLimit &&
+                    remainingMillis(timing.reviewLimit) > 0 && cursor.hasNext
+            ) {
+                timing.review = timing.reviewLimit
+                if (unchecked.isEmpty() && cursor.canRequest(false, 0)) {
+                    val retry = cursor.pending
+                    val next = fetch(timing.reviewLimit)
+                    if (next != null) {
+                        cursor.pending = next.copy(
+                            cards = next.cards + retry?.cards.orEmpty(),
+                            retried = retry?.retried.orEmpty(),
+                        )
+                    }
+                }
+                return cursor.pending != null
+            }
             return shouldContinue(reviewUntil, unchecked.isEmpty() && cursor.pending != null)
         }
 
@@ -1446,7 +1475,13 @@ open class ReliableProvider(
             if (!preferRussianSearch && categories.isEmpty() && cards.size >= timing.minimum) {
                 val snapshot = cards.toList()
                 rememberListing(snapshot)
-                if (prefetchCards(snapshot)) warmed = snapshot.take(DETAIL_SAMPLE)
+                if (prefetchCards(snapshot)) {
+                    warmed = snapshot
+                    if (slowMetadata) {
+                        // Verify covers while the optional tail loads. Reuse only an unchanged prefix.
+                        pendingPosters = checks.scope.async { posters(snapshot) }
+                    }
+                }
             }
             val hasTime = remainingMillis(deadline) > 0
             if (!hasTime || cursor.complete) return hasTime
@@ -1524,6 +1559,11 @@ open class ReliableProvider(
             deadline: Long,
         ): List<SearchResponse> {
             val tube = providerId == "TubeBDSM"
+            // A slow listing can leave only 250 ms for the first attempt. Keep the same
+            // in-flight checks until reviewedCards reaches its target or the deadline.
+            if (slowMetadata && timing.fast && timing.firstPage && !timing.expanding) {
+                return prepareSearch(items, deadline, rank, early, firstPage = true)
+            }
             val initial = timing.initialDeadline(deadline, tube && items.isNotEmpty(), batchSize)
             val checked =
                 prepareSearch(items, initial, rank, early, timing.firstPage && !timing.expanding)
