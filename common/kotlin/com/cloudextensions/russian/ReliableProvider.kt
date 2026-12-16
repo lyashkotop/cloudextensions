@@ -1327,11 +1327,10 @@ open class ReliableProvider(
             return when {
                 preferRussianSearch ->
                     SearchPosters.prepareAll(
-                            fresh.take(PRIORITY_CARDS),
+                            fresh,
                             NOODLE_SEARCH_POSTER_BUDGET_MS,
                             covers::repairSearchPoster,
                         )
-                        .plus(covers.fastHomeCards(fresh.drop(PRIORITY_CARDS), priorityCount = 0))
                         .also { ImagePrefetch.warm(it, priority = true) }
                 !timing.firstPage || cachedSize == fresh.size && confirmedPosters(fresh) ->
                     fresh.also { ImagePrefetch.warm(it, priority = true) }

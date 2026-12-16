@@ -239,17 +239,11 @@ private fun testNoodleSearchPosters(poster: File) = runBlocking {
     val provider = ReliableProvider(source, "NoodleMagazine")
     val first = provider.search("4201", 1)
     check(first.items.size == POSTER_COUNT && first.hasNext)
-    check(first.items.take(VISIBLE_COVERS).all { it.posterUrl == image })
+    check(first.items.all { it.posterUrl == image })
     val second = provider.search("4201", 2)
     check(second.items.size == POSTER_COUNT && !second.hasNext)
-    check(second.items.take(VISIBLE_COVERS).all { it.posterUrl == image })
-    val repaired = withTimeoutOrNull(TRANSLATION_MS) {
-        while (provider.search("4201", 2).items.any { it.posterUrl != image }) {
-            delay(POSTER_DELAY_MS)
-        }
-        true
-    }
-    check(repaired == true) { "Background search covers must be available on a repeated search" }
+    check(second.items.all { it.posterUrl == image })
+    check(provider.search("4201", 2).items.all { it.posterUrl == image })
 }
 
 private fun testContextTranslation() = runBlocking {

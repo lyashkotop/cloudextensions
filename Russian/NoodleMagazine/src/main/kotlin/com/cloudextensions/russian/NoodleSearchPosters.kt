@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 
-private const val SEARCH_COVER_SLOTS = 3
+private const val SEARCH_COVER_SLOTS = 12
 private const val REPAIR_TIMEOUT_MS = 3300L
 private const val VERIFY_TIMEOUT_MS = 1000L
 private const val DETAIL_TIMEOUT_MS = 1700L
@@ -28,7 +28,6 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
         val result = super.search(query, page)
         val cards =
             result.items
-                .take(SEARCH_COVER_SLOTS)
                 .map { item ->
                     async {
                         if (item !is MovieSearchResponse) item
@@ -39,7 +38,7 @@ internal class NoodleSearchPosters(private val provider: NoodleMagazineProvider)
                     }
                 }
                 .awaitAll()
-        newSearchResponseList(cards + result.items.drop(SEARCH_COVER_SLOTS), result.hasNext)
+        newSearchResponseList(cards, result.hasNext)
     }
 
     private suspend fun repair(card: MovieSearchResponse): MovieSearchResponse {
