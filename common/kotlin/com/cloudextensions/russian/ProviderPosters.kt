@@ -135,7 +135,10 @@ internal class ProviderPosters(
         }
     }
 
-    fun fastHomeCards(items: List<SearchResponse>): List<SearchResponse> =
+    fun fastHomeCards(
+        items: List<SearchResponse>,
+        priorityCount: Int = PRIORITY_CARDS,
+    ): List<SearchResponse> =
         items.mapIndexed { index, card ->
             if (card !is MovieSearchResponse) return@mapIndexed card
             val headers = card.posterHeaders.orEmpty()
@@ -147,7 +150,7 @@ internal class ProviderPosters(
                 val missing =
                     when {
                         original.isNullOrBlank() -> true
-                        index < PRIORITY_CARDS && !PosterRequests.confirmed(original, headers) ->
+                        index < priorityCount && !PosterRequests.confirmed(original, headers) ->
                             true
                         else -> PosterRequests.knownUnavailable(original, headers)
                     }

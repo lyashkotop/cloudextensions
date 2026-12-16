@@ -21,7 +21,7 @@ private const val MAX_POSTERS = 3
 
 internal object SearchPosters {
     private const val VISIBLE = 3
-    private const val CANDIDATES = 9
+    const val CANDIDATES = 9
     private const val COVER_BUDGET_MS = 1_650L
     private const val DECODE_BUDGET_MS = 550L
 

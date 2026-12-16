@@ -1327,10 +1327,11 @@ open class ReliableProvider(
             return when {
                 preferRussianSearch ->
                     SearchPosters.prepareAll(
-                            fresh,
+                            fresh.take(PRIORITY_CARDS),
                             NOODLE_SEARCH_POSTER_BUDGET_MS,
                             covers::repairSearchPoster,
                         )
+                        .plus(covers.fastHomeCards(fresh.drop(PRIORITY_CARDS), priorityCount = 0))
                         .also { ImagePrefetch.warm(it, priority = true) }
                 !timing.firstPage || cachedSize == fresh.size && confirmedPosters(fresh) ->
                     fresh.also { ImagePrefetch.warm(it, priority = true) }
@@ -1477,8 +1478,8 @@ open class ReliableProvider(
                 rememberListing(snapshot)
                 if (prefetchCards(snapshot)) {
                     warmed = snapshot
-                    if (slowMetadata) {
-                        // Verify covers while the optional tail loads. Reuse only an unchanged prefix.
+                    if (slowMetadata || snapshot.size >= SearchPosters.CANDIDATES) {
+                        // Overlap cover loading with pagination once the cover candidates are known.
                         pendingPosters = checks.scope.async { posters(snapshot) }
                     }
                 }
