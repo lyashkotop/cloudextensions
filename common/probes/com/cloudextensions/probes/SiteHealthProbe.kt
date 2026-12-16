@@ -217,13 +217,13 @@ private fun cover(url: String?, headers: Map<String, String>): Map<String, Any> 
 private fun cardFields(cards: List<SearchResponse>) =
     mapOf("count" to cards.size, "covers" to cards.count { !it.posterUrl.isNullOrBlank() })
 
-private suspend fun smokeSearch(api: MainAPI, query: String) {
+private suspend fun smokeSearch(api: MainAPI, query: String, quick: Boolean) {
     val first =
         stage("search", STAGE_MS, { cardFields(it.items) + ("hasNext" to it.hasNext) }) {
             api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
         }
     if (first != null) {
-        stage("repeat_search", STAGE_MS, { cardFields(it.items) }) {
+        if (!quick) stage("repeat_search", STAGE_MS, { cardFields(it.items) }) {
             api.search(query, 1)?.takeIf { it.items.isNotEmpty() } ?: throw CheckFailure("empty")
         }
         first.items
@@ -242,7 +242,7 @@ private suspend fun smokeSearch(api: MainAPI, query: String) {
                         .awaitAll()
                 }
             }
-        if (first.hasNext)
+        if (!quick && first.hasNext)
             stage("next_page", STAGE_MS, { cardFields(it) }) {
                 val seen = first.items.mapTo(hashSetOf()) { it.url }
                 val next = api.search(query, 2)?.items.orEmpty()
@@ -251,7 +251,7 @@ private suspend fun smokeSearch(api: MainAPI, query: String) {
                 next
             }
     }
-    stage("empty_search", STAGE_MS) {
+    if (!quick) stage("empty_search", STAGE_MS) {
         val result = api.search("qxzv947pkn", 1)
         if (!result?.items.isNullOrEmpty() || result?.hasNext == true)
             throw CheckFailure("unexpected_results")
@@ -268,8 +268,9 @@ fun main(args: Array<String>) {
                 plugin.load(Context())
                 APIHolder.allProviders.single()
             } ?: return@runBlocking
-        if (args.getOrNull(MODE_INDEX) == "search-only") {
-            smokeSearch(api, query)
+        val mode = args.getOrNull(MODE_INDEX)
+        if (mode == "search-only" || mode == "search-speed") {
+            smokeSearch(api, query, quick = mode == "search-speed")
             return@runBlocking
         }
         val firstSection = api.mainPage.firstOrNull()

@@ -34,15 +34,15 @@ def proxy_options():
     return options
 
 
-def probe(module, libraries, classes, sample_count, query=None, search_only=False):
+def probe(module, libraries, classes, sample_count, query=None, search_only=False, *, speed=False):
     command = [
         'java', *proxy_options(), '-cp', os.pathsep.join(map(str, [*libraries, classes])),
         'com.cloudextensions.probes.SiteHealthProbeKt', module['entryClass'], query or QUERIES[module['language']], str(sample_count),
-        *(['search-only'] if search_only else []),
+        *(['search-speed'] if speed else ['search-only'] if search_only else []),
     ]
     status = 'probe_error'
     try:
-        process = subprocess.run(command, capture_output=True, timeout=155 + 85 * ((sample_count - 1) // 2))
+        process = subprocess.run(command, capture_output=True, timeout=40 if speed else 155 + 85 * ((sample_count - 1) // 2))
         log = process.stdout
         if process.returncode == 0:
             status = 'complete'
@@ -59,6 +59,8 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
     report = {'provider': module['id'], 'status': status, 'checks': checks,
               'samples': [{'number': number, 'checks': samples[number]} for number in sorted(samples)]}
     completed = [sample['video']['status'] for sample in samples.values() if 'video' in sample]
+    if speed:
+        return report
     if search_only:
         search = checks.get('search', {})
         repeat = checks.get('repeat_search', {})
