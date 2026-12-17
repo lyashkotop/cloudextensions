@@ -2,7 +2,6 @@
 """Compare cold search and the first three covers in two CloudStream builds."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import hashlib
 import json
 from pathlib import Path
 from statistics import median
@@ -10,46 +9,11 @@ import subprocess
 import tarfile
 import tempfile
 
-from check_sites import LIBRARIES, ROOT, RUNTIME, modules, probe
-from kotlin_build import compile_cached
+from check_sites import LIBRARIES, ROOT, RUNTIME, build_cached_sources, compile_group, modules, probe
 
 
 def git(*args):
     return subprocess.check_output(['git', '-C', str(ROOT), *args])
-
-
-def compile_group(tools, cache, label, sources, entry, extra=()):
-    digest = hashlib.sha256()
-    for path in sorted(sources):
-        digest.update(path.name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
-    for path in extra:
-        digest.update((path / '.fingerprint').read_bytes())
-    for path in [RUNTIME, ROOT / 'common/tools/toolchain.json', ROOT / 'scripts/kotlin_build.py']:
-        digest.update(path.read_bytes())
-    key = digest.hexdigest()
-    destination = cache / label / key
-    compile_cached(tools, sorted(sources), destination, key, entry, extra)
-    return destination
-
-
-def build(root, selected, tools, cache):
-    providers = {}
-    sources = []
-    for module in selected:
-        folder = root / module['folder'].relative_to(ROOT)
-        manifest = folder / 'plugin.json'
-        if manifest.is_file():
-            config = json.loads(manifest.read_text())
-            if config['id'] == module['id']:
-                providers[module['id']] = config
-                sources.extend((folder / 'src/main/kotlin').rglob('*.kt'))
-    core = compile_group(tools, cache, 'common', list((root / 'common/kotlin').rglob('*.kt')),
-                         'com/cloudextensions/russian/ReliableProvider.class')
-    if not providers:
-        return core, [], providers
-    entry = next(iter(providers.values()))['entryClass'].replace('.', '/') + '.class'
-    classes = compile_group(tools, cache, 'providers', sources, entry, [core])
-    return core, [classes], providers
 
 
 def revision_build(revision, selected, tools, cache):
@@ -63,7 +27,7 @@ def revision_build(revision, selected, tools, cache):
         archive.write_bytes(git('archive', revision, '--', 'common/kotlin', *existing))
         with tarfile.open(archive) as bundle:
             bundle.extractall(root, filter='data')
-        return build(root, selected, tools, cache)
+        return build_cached_sources(root, selected, tools, cache)
 
 
 def observation(result):
@@ -154,7 +118,7 @@ def main():
         return paths[0], paths[1:], providers
 
     before = prepared(args.before_classes) if args.before_classes else revision_build(baseline, selected, tools, cache)
-    after = prepared(args.after_classes) if args.after_classes else build(ROOT, selected, tools, cache)
+    after = prepared(args.after_classes) if args.after_classes else build_cached_sources(ROOT, selected, tools, cache)
     probes = ROOT / 'common/probes'
     probe_sources = [probes / 'android/content/Context.kt',
                      probes / 'com/cloudextensions/probes/SiteHealthProbe.kt']

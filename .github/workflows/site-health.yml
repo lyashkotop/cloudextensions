@@ -24,6 +24,11 @@ on:
         type: boolean
         default: false
 
+      home_only:
+        description: Check every homepage row across all active providers
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -54,7 +59,12 @@ jobs:
           SAMPLES: ${{ inputs.samples || 2 }}
           QUERY: ${{ inputs.query }}
           SEARCH_ONLY: ${{ inputs.search_only || false }}
+          HOME_ONLY: ${{ inputs.home_only || false }}
         run: |
+          if [[ "$HOME_ONLY" == "true" ]]; then
+            python scripts/check_sites.py --home-only
+            exit
+          fi
           options=()
           if [[ -n "$QUERY" ]]; then options+=(--query "$QUERY"); fi
           if [[ "$SEARCH_ONLY" == "true" ]]; then options+=(--search-only); fi

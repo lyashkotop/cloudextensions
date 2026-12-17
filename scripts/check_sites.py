@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from build_repository import ROOT, modules
-from kotlin_build import LIBRARIES, compile_sources
+from kotlin_build import LIBRARIES, compile_cached, compile_sources
 
 RUNTIME = ROOT / 'common/tools/probe-toolchain.json'
 FOCUSED = {
@@ -25,6 +26,40 @@ STAGES = {
 }
 
 
+def compile_group(tools, cache, label, sources, entry, extra=()):
+    digest = hashlib.sha256()
+    for path in sorted(sources):
+        digest.update(path.name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+    for path in extra:
+        digest.update((path / '.fingerprint').read_bytes())
+    for path in [RUNTIME, ROOT / 'common/tools/toolchain.json', ROOT / 'scripts/kotlin_build.py']:
+        digest.update(path.read_bytes())
+    key = digest.hexdigest()
+    destination = cache / label / key
+    compile_cached(tools, sorted(sources), destination, key, entry, extra)
+    return destination
+
+
+def build_cached_sources(root, selected, tools, cache):
+    providers = {}
+    sources = []
+    for module in selected:
+        folder = root / module['folder'].relative_to(ROOT)
+        manifest = folder / 'plugin.json'
+        if manifest.is_file():
+            config = json.loads(manifest.read_text())
+            if config['id'] == module['id']:
+                providers[module['id']] = config
+                sources.extend((folder / 'src/main/kotlin').rglob('*.kt'))
+    core = compile_group(tools, cache, 'common', list((root / 'common/kotlin').rglob('*.kt')),
+                         'com/cloudextensions/russian/ReliableProvider.class')
+    if not providers:
+        return core, [], providers
+    entry = next(iter(providers.values()))['entryClass'].replace('.', '/') + '.class'
+    classes = compile_group(tools, cache, 'providers', sources, entry, [core])
+    return core, [classes], providers
+
+
 def proxy_options():
     options = []
     for scheme in ('http', 'https'):
@@ -34,15 +69,17 @@ def proxy_options():
     return options
 
 
-def probe(module, libraries, classes, sample_count, query=None, search_only=False, *, speed=False):
+def probe(module, libraries, classes, sample_count, query=None, search_only=False, *, speed=False, home_only=False):
+    mode = 'home-only' if home_only else 'search-speed' if speed else 'search-only' if search_only else None
+    java_options = ['-Xmx320m', '-XX:ActiveProcessorCount=2', '-XX:TieredStopAtLevel=1'] if home_only else []
     command = [
-        'java', *proxy_options(), '-cp', os.pathsep.join(map(str, [*libraries, classes])),
+        'java', *java_options, *proxy_options(), '-cp', os.pathsep.join(map(str, [*libraries, classes])),
         'com.cloudextensions.probes.SiteHealthProbeKt', module['entryClass'], query or QUERIES[module['language']], str(sample_count),
-        *(['search-speed'] if speed else ['search-only'] if search_only else []),
+        *([mode] if mode else []),
     ]
     status = 'probe_error'
     try:
-        process = subprocess.run(command, capture_output=True, timeout=40 if speed else 155 + 85 * ((sample_count - 1) // 2))
+        process = subprocess.run(command, capture_output=True, timeout=45 if home_only else 40 if speed else 155 + 85 * ((sample_count - 1) // 2))
         log = process.stdout
         if process.returncode == 0:
             status = 'complete'
@@ -59,6 +96,9 @@ def probe(module, libraries, classes, sample_count, query=None, search_only=Fals
     report = {'provider': module['id'], 'status': status, 'checks': checks,
               'samples': [{'number': number, 'checks': samples[number]} for number in sorted(samples)]}
     completed = [sample['video']['status'] for sample in samples.values() if 'video' in sample]
+    if home_only:
+        print(module['id'], format_status(checks.get('home')) if 'home' in checks else status, flush=True)
+        return report
     if speed:
         return report
     if search_only:
@@ -83,6 +123,8 @@ def format_status(check):
         status += f" ({check['http']})"
     if 'count' in check:
         status += f" ×{check['count']}"
+    if 'populated' in check:
+        status += f" · {check['populated']}/{len(check['sections'])} rows"
     if check.get('local'):
         status += ' (local)'
     timed = check['stage'] not in ('tags', 'recommendations')
@@ -97,8 +139,12 @@ def summary(report):
         'search': 'Search', 'repeat_search': 'Repeat', 'listing_cover': 'Listing image',
         'next_page': 'Page 2', 'empty_search': 'No-match test',
     } if search_only else STAGES
+    home_only = report.get('homeOnly')
+    if home_only:
+        stages = {'home': 'Home'}
+    report_type = 'homepage' if home_only else 'search' if search_only else 'source'
     lines = [
-        '## CloudStream ' + ('search' if search_only else 'source') + ' check', '',
+        f'## CloudStream {report_type} check', '',
         f"Checked at {report['checkedAt']} · {len(report['providers'])} sources",
         'JVM checks only. × shows counts. Samples are separated by / and — means no measurement.', '',
     ]
@@ -122,6 +168,14 @@ def summary(report):
                 if row and row['status'] not in ('ok', 'not_applicable'):
                     sample = f" #{row['sample']}" if 'sample' in row else ''
                     failures.append(f'{label}{sample} {format_status(row)}')
+        if home_only:
+            sections = site['checks'].get('home', {}).get('sections', [])
+            for sample in site['samples']:
+                row = sample['checks'].get('home_row')
+                if row and row['status'] != 'ok':
+                    index = sample['number'] - 1
+                    name = sections[index] if index < len(sections) else f'#{index + 1}'
+                    failures.append(f'{name} {format_status(row)}')
         if failures:
             issues.append(f"- **{site['provider']}** " + ', '.join(failures))
         table.append('| ' + ' | '.join(cells) + ' |')
@@ -134,15 +188,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tools', type=Path, default=ROOT / '.tools')
     parser.add_argument('--output', type=Path, default=ROOT / '.release/site-health.json')
-    parser.add_argument('--selection', choices=('focused', 'all'), default='focused')
+    parser.add_argument('--selection', choices=('focused', 'all'), default=None)
     parser.add_argument('--provider', action='append', help='Check a specific internal ID; may be repeated')
     parser.add_argument('--samples', type=int, choices=range(1, 11), default=2, metavar='1–10',
                         help='Number of distinct cards to check per source (default: 2)')
     parser.add_argument('--query', help='Use a specific query for every selected provider')
-    parser.add_argument('--search-only', action='store_true', help='Check search, first three covers and previous search regressions')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--home-only', action='store_true', help='Check every homepage row of every active provider by default')
+    modes.add_argument('--search-only', action='store_true', help='Check search, first three covers and previous search regressions')
     args = parser.parse_args()
     available = modules()
-    selection = set(args.provider) if args.provider else FOCUSED if args.selection == 'focused' else set()
+    focus = args.selection == 'focused' or (args.selection is None and not args.home_only)
+    selection = set(args.provider) if args.provider else FOCUSED if focus else set()
     if selection - {module['id'] for module in available}:
         parser.error('Unknown provider ID')
     selected = [module for module in available if not selection or module['id'] in selection]
@@ -151,6 +208,24 @@ def main():
     libraries = [*runtime, *(tools / filename for filename in LIBRARIES)]
     if any(not path.is_file() for path in libraries):
         parser.error('Fetch the build tools and probe-toolchain.json before running the check')
+
+    if args.home_only:
+        # Build each source once with the same content-addressed cache as the speed check.
+        cache = ROOT / '.release/search-speed-cache'
+        common, [classes], _ = build_cached_sources(ROOT, selected, tools, cache)
+        probes = ROOT / 'common/probes'
+        harness = compile_group(tools, cache, 'probe', [
+            probes / 'android/content/Context.kt',
+            probes / 'com/cloudextensions/probes/SiteHealthProbe.kt',
+        ], 'com/cloudextensions/probes/SiteHealthProbeKt.class', [common])
+        with ThreadPoolExecutor(3) as network:
+            sites = list(network.map(
+                lambda module: probe(module, [harness, *libraries, common], classes,
+                                     args.samples, home_only=True),
+                selected,
+            ))
+        write_report(args, sites)
+        return
 
     with tempfile.TemporaryDirectory(prefix='cloudextensions-check-') as directory:
         work = Path(directory)
@@ -179,15 +254,22 @@ def main():
                 site = checked.result()
                 results[site['provider']] = site
 
+    write_report(args, [results[module['id']] for module in selected])
+
+
+def write_report(args, sites):
     report = {
         'checkedAt': datetime.now(timezone.utc).isoformat(),
         'sampleLimit': args.samples,
         'query': args.query,
         'searchOnly': args.search_only,
-        'providers': [results[module['id']] for module in selected],
+        'homeOnly': args.home_only,
+        'providers': sites,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+    if args.home_only:
+        print(summary(report), end='')
     step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if step_summary:
         with Path(step_summary).open('a') as output:

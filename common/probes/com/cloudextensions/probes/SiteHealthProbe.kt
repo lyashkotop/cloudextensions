@@ -39,6 +39,7 @@ private const val COVER_COUNT = 3
 private const val REGISTRATION_MS = 5000L
 private const val MODE_INDEX = 3
 private const val STAGE_MS = 23_000L
+private const val HOME_ROW_MS = 28_000L
 private const val COVER_MS = 6000L
 private const val VIDEO_MS = 46_000L
 private const val LINK_COUNT = 3
@@ -258,6 +259,37 @@ private suspend fun smokeSearch(api: MainAPI, query: String, quick: Boolean) {
     }
 }
 
+private suspend fun checkHome(api: MainAPI) = coroutineScope {
+    val started = System.nanoTime()
+    val sections = api.mainPage
+    val rows =
+        sections.mapIndexed { index, section ->
+            async {
+                stage("home_row", HOME_ROW_MS, { cardFields(it) }, sample = index + 1) {
+                    val request = MainPageRequest(section.name, section.data, api.sequentialMainPage)
+                    api.getMainPage(1, request)?.items.orEmpty().flatMap { it.list }
+                        .takeIf { it.isNotEmpty() } ?: throw CheckFailure("empty")
+                }
+            }
+        }.awaitAll()
+    val populated = rows.count { it != null }
+    val status = when {
+        populated == 0 -> "empty"
+        populated < sections.size -> "partial"
+        else -> "ok"
+    }
+    report(
+        "home",
+        status,
+        started,
+        mapOf(
+            "count" to rows.sumOf { it?.size ?: 0 },
+            "populated" to populated,
+            "sections" to sections.map { it.name },
+        ),
+    )
+}
+
 fun main(args: Array<String>) {
     runBlocking {
         val (entry, query) = args
@@ -271,6 +303,10 @@ fun main(args: Array<String>) {
         val mode = args.getOrNull(MODE_INDEX)
         if (mode == "search-only" || mode == "search-speed") {
             smokeSearch(api, query, quick = mode == "search-speed")
+            return@runBlocking
+        }
+        if (mode == "home-only") {
+            checkHome(api)
             return@runBlocking
         }
         val firstSection = api.mainPage.firstOrNull()
