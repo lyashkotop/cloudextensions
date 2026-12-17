@@ -97,6 +97,17 @@ internal object MetadataChecks {
             spankingAliases.all { Translation.searchAliases(it) == spankingAliases },
             "each spanking search alias expands to the same group",
         )
+        verify(
+            "отшлепал" in Translation.catalogueAliases(spankingAliases, "Poebon") &&
+                Translation.catalogueAliases(spankingAliases, "PornVideos") == spankingAliases &&
+                Translation.catalogueAliases(emptySet(), "Domashka").isEmpty(),
+            "extra Russian variants stay scoped to matching catalogues and genres",
+        )
+        verify(
+            listOf("отшлепали", "шлепают", "порки", "порет", "whipped").all(Translation::matchesSpankingWord) &&
+                listOf("порется", "подборка", "порка123").none(Translation::matchesSpankingWord),
+            "catalogue genre forms require whole words",
+        )
         val homemadeAliases =
             setOf("домашка", "домашнее", "любительское", "homemade", "amateur", "amateurs")
         verify(

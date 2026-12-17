@@ -92,6 +92,21 @@ object Translation {
         return searchGroups.firstOrNull { canonical in it }.orEmpty()
     }
 
+    // Keep additional title forms local to the catalogues that index them separately.
+    fun catalogueAliases(aliases: Set<String>, providerId: String?): Set<String> {
+        if ("порка" !in aliases) return aliases
+        return when (providerId) {
+            "Domashka", "Poebon" -> aliases + listOf("отшлепал", "шлепает", "выпорол")
+            "PornoMoloko" -> aliases + listOf("отшлепал", "выпорол")
+            else -> aliases
+        }
+    }
+
+    private val spankingWord =
+        Regex("""порк[аиуе]|поркой|(?:вы)?пор(?:оть|ол[аио]?|ют|ет)|(?:от|на)?шлеп(?:ал[аио]?|а[ею]т|ать|ки|ков)|спанкинг|spank(?:s|ed|ing)?|whip(?:s|ped|ping)?""")
+
+    fun matchesSpankingWord(word: String) = spankingWord.matches(word)
+
     private val russianSlaveForms =
         setOf("русская рабыня", "russian slave", "russian slaves", "русские рабыни")
     private val nudityForms = setOf("голая", "naked", "nude")

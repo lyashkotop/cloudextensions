@@ -141,6 +141,12 @@ class PornoRussiaProvider :
         term: String,
     ): Document = coroutineScope {
         val words = word.findAll(normalize(term)).map { it.value }.toList()
+        val spanking = "порка" in Translation.searchAliases(term)
+        fun matches(title: String): Boolean {
+            val text = normalize(title)
+            return if (spanking) word.findAll(text).any { Translation.matchesSpankingWord(it.value) }
+            else words.all(text::contains)
+        }
         val response = Document.createShell(request.url)
         var paths =
             address.queryParameterValues(routeKey).filterNotNull().filter {
@@ -183,7 +189,7 @@ class PornoRussiaProvider :
                     val url = card.absUrl("href")
                     if (
                         url.isNotEmpty() &&
-                            words.all(normalize(title)::contains) &&
+                            matches(title) &&
                             ContentPolicy.accepts(title, source = spec.id) &&
                             matchedUrls.add(url)
                     ) {

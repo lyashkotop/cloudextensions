@@ -236,14 +236,18 @@ class EbalkaProvider: RussianProvider(SiteSpec(
         return catalogueResults(catalogueListings(root, query), url, host, query)
     }
 
-    private suspend fun catalogueListings(root: HttpUrl, query: Set<String>): List<Document> =
+    private data class Listings(val pages: List<Document>, val topicIds: Set<String>)
+
+    private suspend fun catalogueListings(root: HttpUrl, query: Set<String>): Listings =
         coroutineScope {
             val tags = async { catalogueDocument(root.newBuilder().encodedPath("/tags/").build()) }
             val latest = async { catalogueDocument(root.newBuilder().encodedPath(LATEST_PATH).build()) }
             val directory = tags.await()
+            val exactTopics = mutableSetOf<String>()
             val topics = directory?.select("a.tag_list[href], a.card__wrap[href^=/categories/]").orEmpty()
                 .filter { link ->
                     val label = link.attr("title").ifBlank { link.ownText() }
+                    if (terms(label.substringBefore('(')) == query) exactTopics.add(link.absUrl("href"))
                     terms(label).containsAll(query)
                 }.mapNotNull { link ->
                     root.resolve(link.attr("href"))?.takeIf { address ->
@@ -261,21 +265,33 @@ class EbalkaProvider: RussianProvider(SiteSpec(
             }.distinct()
             val otherListings = listOf("/most-popular/", "/top-rated/", "/tags/podborka-narezka-video/")
             val routes = (topics + next + otherListings.mapNotNull { root.resolve(it) }).distinct()
-            listOfNotNull(first) + routes.map { async { catalogueDocument(it) } }.awaitAll().filterNotNull()
+            val pages = listOfNotNull(first) + routes.map { async { catalogueDocument(it) } }.awaitAll().filterNotNull()
+            Listings(pages, topicIds(pages.filter { it.baseUri() in exactTopics }))
         }
 
-    private fun catalogueResults(pages: List<Document>, url: HttpUrl, host: String, query: Set<String>): Document? {
-        // Keep only matching video titles. A partial catalogue has no search pagination.
+    // Some tag listings use /go/ for every link. Join their screenshot IDs to
+    // real video links already present in the catalogue, never to the redirect.
+    private val screenshotId = Regex("""/videos_screenshots/\d+/(\d+)/""")
+
+    private fun topicIds(pages: List<Document>): Set<String> =
+        pages.asSequence()
+            .flatMap { it.select(spec.cards).asSequence() }
+            .mapNotNull { card ->
+                val src = card.selectFirst("a[href=/go/] img[src]")?.attr("src") ?: return@mapNotNull null
+                screenshotId.find(src)?.groupValues?.get(1)
+            }.toSet()
+
+    private fun catalogueResults(listings: Listings, url: HttpUrl, host: String, query: Set<String>): Document? {
         val result = Document.createShell(url.newBuilder().host(host).build().toString())
         val grid = result.body().appendElement("div").attr("id", spec.searchContainer.removePrefix("#"))
         val seen = mutableSetOf<String>()
         var hasListing = false
-        pages.flatMap { it.select(spec.cards).toList() }.forEach { card ->
+        listings.pages.flatMap { it.select(spec.cards).toList() }.forEach { card ->
             val link = card.selectFirst(spec.link)?.absUrl("href")?.toHttpUrlOrNull()
             val id = link?.takeIf { it.host == host }?.let(::videoId) ?: return@forEach
             hasListing = true
             val title = card.selectFirst(spec.titleSelector)?.text().orEmpty()
-            if (terms(title).containsAll(query) && seen.add(id)) grid.appendChild(card.clone())
+            if ((id in listings.topicIds || terms(title).containsAll(query)) && seen.add(id)) grid.appendChild(card.clone())
         }
         return result.takeIf { hasListing }
     }

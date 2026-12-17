@@ -969,8 +969,11 @@ open class ReliableProvider(
                 (providerId != "XHamster" || originalIsRussian) &&
                 !(russianOnly && Translation.target(query) == "en") &&
                 !(preferRussianSearch && originalIsRussian)
+        // PornoRussia matches all forms in one pass over the same catalogue.
+        if (providerId == "PornoRussia" && "порка" in aliases)
+            return QueryTerms(aliases, emptyList(), false)
         val forms =
-            aliases
+            Translation.catalogueAliases(aliases, providerId)
                 .ifEmpty {
                     if (translates) Translation.searchForms(query, providerId) else emptySet()
                 }
@@ -1121,7 +1124,8 @@ open class ReliableProvider(
             val result =
                 when {
                     eligible >= minimum -> batch
-                    tube -> firstReady(translated)
+                    tube || (providerId == "HurtSex" && batch.response.items.isEmpty()) ->
+                        firstReady(translated)
                     else -> FirstSearchBatch(mergeFirstSearch(history, combined.await()))
                 }
             if (!result.complete) history.pendingFirst = combined
