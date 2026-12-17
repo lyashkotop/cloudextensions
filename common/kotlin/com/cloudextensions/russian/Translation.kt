@@ -107,6 +107,15 @@ object Translation {
 
     fun matchesSpankingWord(word: String) = spankingWord.matches(word)
 
+    private val titleWord = Regex("""[\p{L}\p{N}]+""")
+    private val beltStrike = Regex("""(?<![\p{L}\p{N}])(?:бьет|бьют|бил[аи]?|ударил[аи]?)\s+(?:[а-я]+\s+){0,3}(?:ремнем|плетью|розгами|кнутом)(?![\p{L}\p{N}])""")
+
+    fun matchesSpankingTitle(title: String): Boolean {
+        val text = catalogueText(title)
+        return titleWord.findAll(text).any { matchesSpankingWord(it.value) } ||
+            beltStrike.containsMatchIn(text)
+    }
+
     private val russianSlaveForms =
         setOf("русская рабыня", "russian slave", "russian slaves", "русские рабыни")
     private val nudityForms = setOf("голая", "naked", "nude")

@@ -108,6 +108,13 @@ internal object MetadataChecks {
                 listOf("порется", "подборка", "порка123").none(Translation::matchesSpankingWord),
             "catalogue genre forms require whole words",
         )
+        verify(
+            listOf("Порка ремешком", "Бьёт по рукам ремнём", "Spanking lesson")
+                .all(Translation::matchesSpankingTitle) &&
+                listOf("Новая подборка", "Гость в отпуске", "Кожаный ремень")
+                    .none(Translation::matchesSpankingTitle),
+            "spanking titles need explicit evidence beyond a category or object",
+        )
         val homemadeAliases =
             setOf("домашка", "домашнее", "любительское", "homemade", "amateur", "amateurs")
         verify(

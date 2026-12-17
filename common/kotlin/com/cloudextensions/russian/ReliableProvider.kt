@@ -1257,7 +1257,8 @@ open class ReliableProvider(
         history: SearchHistory,
     ): SearchResponseList {
         val first = page == 1
-        val sparse = if (first) searchPolicy?.sparseFirstPage else null
+        val strictSpanking = providerId == "Ebalka" && "порка" in Translation.searchAliases(query)
+        val sparse = if (first && !strictSpanking) searchPolicy?.sparseFirstPage else null
         val timeout = searchBudgetMs + searchPosterReserveMs + (sparse?.relatedReserveMs ?: 0L)
         return RequestLimits.required("Поиск", timeout) {
             val englishQuery =
@@ -1267,7 +1268,7 @@ open class ReliableProvider(
                     providerId in slowFirstPageSources &&
                     !(preferRussianSearch && englishQuery)
             val timing = SearchTiming(searchBudgetMs, first, sparse, quick)
-            PageLoader(query, page, history, timing, CoroutineScope(coroutineContext))
+            PageLoader(query, page, history, timing, CoroutineScope(coroutineContext), strictSpanking)
                 .load(cacheKey.filtered)
         }
     }
@@ -1278,6 +1279,7 @@ open class ReliableProvider(
         val history: SearchHistory,
         val timing: SearchTiming,
         scope: CoroutineScope,
+        private val strictSpanking: Boolean,
     ) {
         private val previous by lazy(LazyThreadSafetyMode.NONE) { history.pages[page - 1] }
         private val cursor by lazy(LazyThreadSafetyMode.NONE) { SearchCursor(page, previous) }
@@ -1390,7 +1392,11 @@ open class ReliableProvider(
             reviewUntil: Long,
         ): Boolean {
             val available =
-                candidates.cards.filter { listingKeys(it).none(seen::contains) && visibleCard(it) }
+                candidates.cards.filter {
+                    listingKeys(it).none(seen::contains) &&
+                        visibleCard(it) &&
+                        (!strictSpanking || Translation.matchesSpankingTitle(it.name))
+                }
             val count = cursor.capacity(preferRussianSearch, timing.expanding) - cards.size
             val batch = available.take(count)
             if (providerId == "HcBDSMX") recheckDuplicates(batch, seen, reviewUntil)
